@@ -9,9 +9,9 @@ Portfolio and print shop. Static HTML/CSS/JS pages plus three Vercel Functions i
 - `studio.html`: private page for Sultan (password protected): upload photos, add print files, see orders, check products
 
 ## How an order works
-1. A visitor opens a photo, chooses **Buy a print**, picks paper or framed, size and frame colour.
-2. `api/shop.js` checks the choice and starts a Stripe Checkout session (card payment, US shipping address).
-3. When payment succeeds, `api/stripe-webhook.js` (and the thank-you page as a backup) sends the order to FinerWorks (`api/_lib/orders.js`) with the full-size print file; FinerWorks prints it on Hahnemühle Photo Rag (framed if chosen) and ships it.
+1. A visitor opens a photo, chooses **Buy a print**, picks paper or framed, size and frame colour, and adds it to the cart (kept in the browser; up to 10 different prints, 5 of each).
+2. From the cart, `api/shop.js` checks every print and starts one Stripe Checkout session (card payment, US shipping address).
+3. When payment succeeds, `api/stripe-webhook.js` (and the thank-you page as a backup) sends the whole cart to FinerWorks as one order (`api/_lib/orders.js`) with the full-size print files; FinerWorks prints it on Hahnemühle Photo Rag (framed if chosen) and ships it.
 
 Prices, sizes, frame colours and FinerWorks product codes are in `api/_lib/shop.js`.
 

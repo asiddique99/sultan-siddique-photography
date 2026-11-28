@@ -261,7 +261,7 @@ export async function POST(request) {
     const list = await stripe("GET", "/checkout/sessions", { limit: 30, status: "complete" });
     let checked = 0, sent = 0, problems = 0;
     for (const s of list.data || []) {
-      if (s.payment_status !== "paid" || !s.metadata || !s.metadata.photoId) continue;
+      if (s.payment_status !== "paid" || !s.metadata || !(s.metadata.items || s.metadata.photoId)) continue;
       checked++;
       const { record } = await placeOrderForSession(s.id);
       if (record && record.labOrderId) sent++;

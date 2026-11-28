@@ -1,10 +1,10 @@
 // Public shop endpoint.
 //   GET  /api/shop                      -> products, prices, which photos can be printed, uploaded photos
 //   GET  /api/shop?confirm=<session_id> -> confirm a paid checkout and send it to the print lab
-//   POST /api/shop  {photoId, product, size, color} -> start a Stripe Checkout session
+//   POST /api/shop  {items:[{photoId, product, size, color, qty}]} -> start a Stripe Checkout session for the cart
 import { json, siteOrigin, readJson } from "./_lib/http.js";
 import { readCatalog, findPrintable, publicUploads, seedPhotos, collections, blobReady } from "./_lib/catalog.js";
-import { PRODUCTS, SIZES, CURRENCY, COUNTRIES, allowedSizes, skuFor, priceFor, publicProducts, keysStatus } from "./_lib/shop.js";
+import { PRODUCTS, SIZES, CURRENCY, COUNTRIES, CART_MAX_LINES, CART_MAX_QTY, allowedSizes, priceFor, publicProducts, keysStatus, shippingFor, encodeLines } from "./_lib/shop.js";
 import { stripe } from "./_lib/stripe.js";
 import { placeOrderForSession, publicSummary } from "./_lib/orders.js";
 
@@ -53,58 +53,63 @@ export async function POST(request) {
   if (!shopEnabled(k)) return json({ error: "Online ordering is not open yet. Please email Sultan about this print." }, 503);
   const b = await readJson(request);
   if (!b) return json({ error: "Bad request" }, 400);
-  const { photoId, product, size } = b;
-  const color = b.color || null;
-  const p = PRODUCTS[product];
-  if (!p || !SIZES.some((s) => s.code === size)) return json({ error: "Please choose a print type and size." }, 400);
-  if (p.colors && !p.colors.some((c) => c.id === color)) return json({ error: "Please choose a frame colour." }, 400);
-  if (!p.colors && color) return json({ error: "Bad request" }, 400);
+  const raw = Array.isArray(b.items) ? b.items : b.photoId ? [{ ...b, qty: 1 }] : [];
+  if (!raw.length) return json({ error: "Your cart is empty." }, 400);
+  if (raw.length > CART_MAX_LINES) return json({ error: `Please order at most ${CART_MAX_LINES} different prints at a time.` }, 400);
 
   const cat = await readCatalog();
-  const photo = findPrintable(cat, String(photoId || ""));
-  if (!photo) return json({ error: "That photo is not available." }, 404);
-  if (!photo.printUrl) return json({ error: "This photo is not available to order online yet. Please email Sultan." }, 409);
-  if (!allowedSizes(photo.w, photo.h).includes(size)) return json({ error: "This photo can't be printed that large. Please pick a smaller size." }, 400);
-
   const origin = siteOrigin(request);
-  const sizeLabel = SIZES.find((s) => s.code === size).label;
-  const colorLabel = p.colors ? p.colors.find((c) => c.id === color).label : null;
-  const thumb = photo.thumb.startsWith("http") ? photo.thumb : `${origin}/${photo.thumb.replace(/^\//, "")}`;
-  const metadata = {
-    photoId: photo.id,
-    title: photo.title.slice(0, 200),
-    product,
-    size,
-    sku: skuFor(product, size, color),
-    ...(color ? { color } : {}),
-  };
+  const lines = [], lineItems = [], seen = new Set();
+  for (const it of raw) {
+    const product = String(it.product || ""), size = String(it.size || ""), color = it.color ? String(it.color) : null;
+    const qty = Math.floor(Number(it.qty) || 1);
+    const p = PRODUCTS[product];
+    if (!p || !SIZES.some((s) => s.code === size)) return json({ error: "Please choose a print type and size." }, 400);
+    if (p.colors && !p.colors.some((c) => c.id === color)) return json({ error: "Please choose a frame colour." }, 400);
+    if (!p.colors && color) return json({ error: "Bad request" }, 400);
+    if (qty < 1 || qty > CART_MAX_QTY) return json({ error: `Quantity must be between 1 and ${CART_MAX_QTY}.` }, 400);
+    const photo = findPrintable(cat, String(it.photoId || ""));
+    if (!photo) return json({ error: "A photo in your cart is no longer available. Please remove it and try again.", photoId: it.photoId }, 404);
+    if (!photo.printUrl) return json({ error: `“${photo.title}” is not available to order online yet. Please remove it from your cart.`, photoId: photo.id }, 409);
+    if (!allowedSizes(photo.w, photo.h).includes(size)) return json({ error: `“${photo.title}” can't be printed that large. Please pick a smaller size.`, photoId: photo.id }, 400);
+    const key = [photo.id, product, size, color].join("|");
+    if (seen.has(key)) return json({ error: "The same print is in your cart twice. Please change the quantity instead." }, 400);
+    seen.add(key);
+    lines.push({ photoId: photo.id, product, size, color, qty });
+    const sizeLabel = SIZES.find((s) => s.code === size).label;
+    const colorLabel = p.colors ? p.colors.find((c) => c.id === color).label : null;
+    const thumb = photo.thumb.startsWith("http") ? photo.thumb : `${origin}/${photo.thumb.replace(/^\//, "")}`;
+    lineItems.push({
+      quantity: qty,
+      price_data: {
+        currency: CURRENCY,
+        unit_amount: priceFor(product, size),
+        product_data: {
+          name: `${photo.title} — ${p.label}, ${sizeLabel}`,
+          description: [photo.place, colorLabel ? `${colorLabel} frame` : null, "Printed to order and shipped to you"].filter(Boolean).join(" · "),
+          images: [thumb],
+        },
+      },
+    });
+  }
+  const framed = lines.some((l) => l.product === "framed");
+  const delivery = framed ? PRODUCTS.framed.delivery : PRODUCTS.paper.delivery;
+  const count = lines.reduce((n, l) => n + l.qty, 0);
+  const metadata = { ...encodeLines(lines), prints: String(count) };
   try {
     const session = await stripe("POST", "/checkout/sessions", {
       mode: "payment",
       success_url: `${origin}/thanks?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${origin}/#shop`,
-      line_items: [
-        {
-          quantity: 1,
-          price_data: {
-            currency: CURRENCY,
-            unit_amount: priceFor(product, size),
-            product_data: {
-              name: `${photo.title} — ${p.label}, ${sizeLabel}`,
-              description: [photo.place, colorLabel ? `${colorLabel} frame` : null, "Printed to order and shipped to you"].filter(Boolean).join(" · "),
-              images: [thumb],
-            },
-          },
-        },
-      ],
+      line_items: lineItems,
       shipping_address_collection: { allowed_countries: COUNTRIES },
       shipping_options: [
         {
           shipping_rate_data: {
             type: "fixed_amount",
-            display_name: "Standard shipping",
-            fixed_amount: { amount: p.shipping, currency: CURRENCY },
-            delivery_estimate: { minimum: { unit: "business_day", value: p.delivery[0] }, maximum: { unit: "business_day", value: p.delivery[1] } },
+            display_name: count > 1 ? `Standard shipping (${count} prints)` : "Standard shipping",
+            fixed_amount: { amount: shippingFor(lines), currency: CURRENCY },
+            delivery_estimate: { minimum: { unit: "business_day", value: delivery[0] }, maximum: { unit: "business_day", value: delivery[1] } },
           },
         },
       ],

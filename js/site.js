@@ -134,7 +134,7 @@
 
   fetch("/api/shop", { headers: { accept: "application/json" } })
     .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (d) { if (d) { shop = d; applyShop(); if (!lb.hidden) render(); } })
+    .then(function (d) { if (d) { shop = d; applyShop(); if (!lb.hidden) render(); if (window.__sspCartReady) window.__sspCartReady(); } })
     .catch(function () {});
 
   /* ---------- Collection filter on the home page ---------- */
@@ -241,12 +241,22 @@
       (prod.colors ? '<fieldset><legend>Frame</legend><div class="swatches">' + prod.colors.map(function (c) {
         return '<label class="swatch"><input type="radio" name="b-color" value="' + c.id + '"' + (sel.color === c.id ? " checked" : "") + '><span class="sw sw-' + c.id + '" aria-hidden="true"></span><span>' + esc(c.label) + "</span></label>";
       }).join("") + "</div></fieldset>" : "");
-    var price = prod.prices[sel.size], ship = prod.shipping;
-    html += '<dl class="buy-sum"><div><dt>Print</dt><dd>' + money(price) + "</dd></div><div><dt>Shipping (US)</dt><dd>" + money(ship) + '</dd></div><div class="tot"><dt>Total</dt><dd>' + money(price + ship) + "</dd></div></dl>" +
-      '<button type="button" class="cta buy-go">Checkout securely</button>' +
-      '<p class="buy-fine">Secure payment by Stripe. Printed to order and shipped to US addresses; the delivery estimate is shown at checkout.</p>' +
+    var price = prod.prices[sel.size];
+    html += '<dl class="buy-sum"><div class="tot"><dt>Print</dt><dd>' + money(price) + "</dd></div></dl>" +
+      '<button type="button" class="cta buy-go">Add to cart</button>' +
+      '<p class="buy-fine">Add as many prints as you like, then check out once. Shipping (US) starts at ' + money(shop.products.paper.shipping) + " and is shown in the cart.</p>" +
       '<p class="err" role="alert">' + (err ? esc(err) : "") + "</p>";
     buyEl.innerHTML = html;
+  }
+  function renderAdded(line) {
+    var n = cartCount();
+    buyEl.innerHTML = '<button type="button" class="buy-close" aria-label="Close">×</button>' +
+      '<span class="eyebrow">Added to your cart</span><h3 id="buy-h">' + esc(line.title) + "</h3>" +
+      '<p class="buy-place">' + esc(lineDesc(line)) + "</p>" +
+      '<p class="buy-fine">Your cart has ' + n + " print" + (n > 1 ? "s" : "") + ".</p>" +
+      '<button type="button" class="cta buy-go buy-view">View cart and check out</button>' +
+      '<button type="button" class="cta ghost buy-more">Keep browsing</button>';
+    var v = buyEl.querySelector(".buy-view"); if (v) v.focus();
   }
   lbBuy.addEventListener("click", openBuy);
   buyEl.addEventListener("change", function (e) {
@@ -258,18 +268,119 @@
     var again = buyEl.querySelector('input[name="' + t.name + '"]:checked'); if (again) again.focus();
   });
   buyEl.addEventListener("click", function (e) {
-    if (e.target.closest(".buy-close")) { closeBuy(); lbBuy.focus(); return; }
-    var go = e.target.closest(".buy-go"); if (!go) return;
+    if (e.target.closest(".buy-close") || e.target.closest(".buy-more")) { closeBuy(); lbBuy.focus(); return; }
+    if (e.target.closest(".buy-view")) { close(); openCart(); return; }
+    if (!e.target.closest(".buy-go")) return;
+    var f = items[idx], prod = shop.products[sel.product];
+    var r = addToCart({ photoId: f.dataset.id, product: sel.product, size: sel.size, color: prod.colors ? sel.color : null, title: f.dataset.title, place: f.dataset.place, thumb: (f.querySelector("img") || {}).src || "" });
+    if (r.error) { renderBuy(r.error); return; }
+    renderAdded(r.line);
+  });
+
+  /* ---------- Cart ---------- */
+  var KEY = "ssp-cart", cart = [];
+  try { cart = JSON.parse(localStorage.getItem(KEY) || "[]"); if (!Array.isArray(cart)) cart = []; } catch (e) { cart = []; }
+  function saveCart() { try { localStorage.setItem(KEY, JSON.stringify(cart)); } catch (e) {} updateCartBtn(); }
+  function cartCount() { return cart.reduce(function (n, l) { return n + l.qty; }, 0); }
+  function lineDesc(l) {
+    var P = shop && shop.products[l.product], size = shop && shop.sizes.filter(function (s) { return s.code === l.size; })[0];
+    var col = P && P.colors && P.colors.filter(function (c) { return c.id === l.color; })[0];
+    return [P ? P.label : l.product, size ? size.label : l.size, col ? col.label + " frame" : null].filter(Boolean).join(" · ");
+  }
+  function sameLine(a, b) { return a.photoId === b.photoId && a.product === b.product && a.size === b.size && (a.color || null) === (b.color || null); }
+  function addToCart(l) {
+    var max = shop.cartMaxQty || 5, have = cart.filter(function (x) { return sameLine(x, l); })[0];
+    if (have) {
+      if (have.qty >= max) return { error: "You already have " + max + " of this print in your cart." };
+      have.qty++; saveCart(); return { line: have };
+    }
+    if (cart.length >= (shop.cartMaxLines || 10)) return { error: "Your cart is full (" + (shop.cartMaxLines || 10) + " different prints). Please check out first." };
+    l.qty = 1; cart.push(l); saveCart(); return { line: l };
+  }
+  function lineValid(l) { return !!(shop && shop.products[l.product] && shop.products[l.product].prices[l.size] != null && shop.printable.indexOf(l.photoId) >= 0); }
+  function shippingFor(lines) {
+    if (!lines.length) return 0;
+    var n = 0, top = 0;
+    lines.forEach(function (l) { n += l.qty; top = Math.max(top, shop.products[l.product].shipping); });
+    return top + (n - 1) * (shop.extraPrintShipping || 0);
+  }
+
+  var cartBtn = document.createElement("button");
+  cartBtn.type = "button"; cartBtn.className = "cart-btn"; cartBtn.hidden = true;
+  cartBtn.setAttribute("aria-haspopup", "dialog");
+  document.body.appendChild(cartBtn);
+  function updateCartBtn() {
+    var n = cartCount();
+    cartBtn.hidden = !(shop && shop.enabled && n);
+    cartBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14l-1.2 12.2a1 1 0 0 1-1 .8H7.2a1 1 0 0 1-1-.8L5 7Z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 9V6a3 3 0 0 1 6 0v3" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span>Cart</span><b>' + n + "</b>";
+    cartBtn.setAttribute("aria-label", "Cart, " + n + " print" + (n === 1 ? "" : "s"));
+  }
+
+  var cartEl = document.createElement("div");
+  cartEl.className = "cart-wrap"; cartEl.hidden = true;
+  cartEl.innerHTML = '<div class="cart-shade"></div><aside class="cart" role="dialog" aria-modal="true" aria-labelledby="cart-h"></aside>';
+  document.body.appendChild(cartEl);
+  var cartPanel = cartEl.querySelector(".cart"), cartFocus = null;
+  function renderCart(err, badId) {
+    var lines = cart, valid = lines.filter(lineValid), sub = 0;
+    valid.forEach(function (l) { sub += shop.products[l.product].prices[l.size] * l.qty; });
+    var ship = shippingFor(valid), max = shop.cartMaxQty || 5;
+    var html = '<button type="button" class="buy-close cart-close" aria-label="Close cart">×</button><span class="eyebrow">Your cart</span><h3 id="cart-h">' +
+      (lines.length ? cartCount() + " print" + (cartCount() > 1 ? "s" : "") : "Your cart is empty") + "</h3>";
+    if (!lines.length) html += '<p class="buy-fine">Open any photo and choose Buy a print to add it here.</p>';
+    html += '<ul class="cart-lines">' + lines.map(function (l, i) {
+      var ok = lineValid(l), P = shop.products[l.product], price = ok ? P.prices[l.size] : 0;
+      return '<li class="cart-line' + (ok && l.photoId !== badId ? "" : " bad") + '" data-i="' + i + '">' +
+        (l.thumb ? '<img src="' + esc(l.thumb) + '" alt="">' : '<span class="cart-ph"></span>') +
+        '<div class="cart-info"><b>' + esc(l.title) + "</b><small>" + esc(lineDesc(l)) + "</small>" +
+        (ok ? '<div class="qty"><button type="button" data-q="-1" aria-label="One fewer"' + (l.qty <= 1 ? " disabled" : "") + '>−</button><span aria-live="polite">' + l.qty + '</span><button type="button" data-q="1" aria-label="One more"' + (l.qty >= max ? " disabled" : "") + ">+</button></div>"
+            : '<small class="err">No longer available. Please remove it.</small>') +
+        '</div><div class="cart-side"><span class="cart-price">' + (ok ? money(price * l.qty) : "") + '</span><button type="button" class="cart-rm" aria-label="Remove ' + esc(l.title) + '">Remove</button></div></li>';
+    }).join("") + "</ul>";
+    if (lines.length) {
+      html += '<dl class="buy-sum"><div><dt>Prints</dt><dd>' + money(sub) + "</dd></div><div><dt>Shipping (US)</dt><dd>" + money(ship) + '</dd></div><div class="tot"><dt>Total</dt><dd>' + money(sub + ship) + "</dd></div></dl>" +
+        '<button type="button" class="cta buy-go cart-go"' + (valid.length === lines.length ? "" : " disabled") + ">Checkout securely</button>" +
+        '<p class="buy-fine">Secure payment by Stripe. Everything ships together to one US address; the delivery estimate is shown at checkout. Shipping is ' + money(shop.products.paper.shipping) + " for paper or " + money(shop.products.framed.shipping) + " if the order has a framed print, plus " + money(shop.extraPrintShipping || 0) + " for each extra print.</p>";
+    }
+    html += '<p class="err" role="alert">' + (err ? esc(err) : "") + "</p>";
+    cartPanel.innerHTML = html;
+  }
+  function openCart() {
+    if (!shop || !shop.enabled) return;
+    cartFocus = document.activeElement; renderCart(); cartEl.hidden = false;
+    document.documentElement.style.overflow = "hidden";
+    requestAnimationFrame(function () { cartEl.classList.add("open"); });
+    var c = cartPanel.querySelector(".cart-close"); if (c) c.focus();
+  }
+  function closeCart() {
+    cartEl.classList.remove("open"); document.documentElement.style.overflow = "";
+    setTimeout(function () { cartEl.hidden = true; }, 250);
+    if (cartFocus && cartFocus.focus) cartFocus.focus(); else cartBtn.focus();
+  }
+  cartBtn.addEventListener("click", openCart);
+  cartEl.querySelector(".cart-shade").addEventListener("click", closeCart);
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !cartEl.hidden) closeCart(); });
+  cartPanel.addEventListener("click", function (e) {
+    if (e.target.closest(".cart-close")) { closeCart(); return; }
+    var li = e.target.closest(".cart-line"), i = li ? +li.dataset.i : -1;
+    var q = e.target.closest("[data-q]");
+    if (q && li) { var l = cart[i]; l.qty = Math.max(1, Math.min(shop.cartMaxQty || 5, l.qty + +q.dataset.q)); saveCart(); renderCart(); var again = cartPanel.querySelector('.cart-line[data-i="' + i + '"] [data-q="' + q.dataset.q + '"]'); if (again && !again.disabled) again.focus(); return; }
+    if (e.target.closest(".cart-rm") && li) {
+      cart.splice(i, 1); saveCart();
+      if (!cart.length) { renderCart(); var c = cartPanel.querySelector(".cart-close"); if (c) c.focus(); return; }
+      renderCart(); return;
+    }
+    var go = e.target.closest(".cart-go"); if (!go) return;
     go.disabled = true; go.textContent = "Opening secure checkout…";
-    var prod = shop.products[sel.product];
     fetch("/api/shop", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ photoId: items[idx].dataset.id, product: sel.product, size: sel.size, color: prod.colors ? sel.color : null })
+      body: JSON.stringify({ items: cart.map(function (l) { return { photoId: l.photoId, product: l.product, size: l.size, color: l.color, qty: l.qty }; }) })
     }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
       .then(function (res) {
         if (res.ok && res.j.url) { window.location.href = res.j.url; return; }
-        renderBuy(res.j.error || "Checkout could not start. Please try again.");
+        renderCart(res.j.error || "Checkout could not start. Please try again.", res.j.photoId);
       })
-      .catch(function () { renderBuy("Checkout could not start. Please check your connection and try again."); });
+      .catch(function () { renderCart("Checkout could not start. Please check your connection and try again."); });
   });
+  window.__sspCartReady = function () { updateCartBtn(); if (!cartEl.hidden) renderCart(); };
 })();

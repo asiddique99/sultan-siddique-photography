@@ -45,6 +45,41 @@ export function finerworksCode(product, sizeCode, color, landscape = true) {
   return `${print}F${c.frameId}S${w + 4}X${h + 4}J1S${w}X${h}G2`;
 }
 
+// Cart limits and shipping: one shipping charge per order (the highest of the prints in it)
+// plus a small amount for each extra print.
+export const CART_MAX_LINES = 10;
+export const CART_MAX_QTY = 5;
+export const EXTRA_PRINT_SHIPPING = 500;
+
+export function shippingFor(lines) {
+  if (!lines.length) return 0;
+  const count = lines.reduce((n, l) => n + l.qty, 0);
+  const top = Math.max(...lines.map((l) => PRODUCTS[l.product].shipping));
+  return top + (count - 1) * EXTRA_PRINT_SHIPPING;
+}
+
+// Stripe metadata values are limited to 500 characters, so each cart line gets its own key.
+export function encodeLines(lines) {
+  const md = { items: String(lines.length) };
+  lines.forEach((l, i) => (md[`item${i + 1}`] = [l.photoId, l.product, l.size, l.color || "", l.qty].join("|")));
+  return md;
+}
+export function decodeLines(md = {}) {
+  const n = parseInt(md.items, 10);
+  if (n > 0) {
+    const out = [];
+    for (let i = 1; i <= Math.min(n, CART_MAX_LINES); i++) {
+      const v = md[`item${i}`];
+      if (!v) continue;
+      const [photoId, product, size, color, qty] = v.split("|");
+      out.push({ photoId, product, size, color: color || null, qty: Math.max(1, parseInt(qty, 10) || 1) });
+    }
+    return out;
+  }
+  if (md.photoId) return [{ photoId: md.photoId, product: md.product, size: md.size, color: md.color || null, qty: 1 }]; // orders from before the cart
+  return [];
+}
+
 // Minimum print resolution: the original's long edge must have this many pixels per inch.
 export const MIN_PPI = 150;
 export const COUNTRIES = ["US"];
@@ -71,6 +106,9 @@ export function publicProducts() {
     minPpi: MIN_PPI,
     currency: CURRENCY,
     countries: COUNTRIES,
+    extraPrintShipping: EXTRA_PRINT_SHIPPING,
+    cartMaxLines: CART_MAX_LINES,
+    cartMaxQty: CART_MAX_QTY,
     products: Object.fromEntries(
       Object.entries(PRODUCTS).map(([id, p]) => [
         id,

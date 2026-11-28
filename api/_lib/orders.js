@@ -4,7 +4,7 @@ import { put, list } from "@vercel/blob";
 import { stripe } from "./stripe.js";
 import { finerworks } from "./finerworks.js";
 import { readCatalog, findPrintable, readText } from "./catalog.js";
-import { PRODUCTS, SIZES, priceFor, finerworksCode, labLive } from "./shop.js";
+import { PRODUCTS, SIZES, priceFor, finerworksCode, labLive, decodeLines } from "./shop.js";
 
 // Each order record lives at a name only the server can work out (it includes a keyed hash),
 // so it can be read without listing and the buyer's address is not at a guessable URL.
@@ -57,20 +57,31 @@ export async function placeOrderForSession(sessionId) {
   const ship = (session.collected_information && session.collected_information.shipping_details) || session.shipping_details || {};
   const cust = session.customer_details || {};
   const addr = ship.address || cust.address || {};
-  const product = PRODUCTS[md.product];
-  const size = SIZES.find((s) => s.code === md.size);
+  const cat = await readCatalog();
+  const lines = decodeLines(md).map((l) => {
+    const product = PRODUCTS[l.product], size = SIZES.find((s) => s.code === l.size);
+    const photo = findPrintable(cat, l.photoId);
+    const color = product && product.colors ? product.colors.find((c) => c.id === l.color) : null;
+    return {
+      ...l,
+      title: photo ? photo.title : md.title || l.photoId,
+      productLabel: product ? product.label : l.product,
+      sizeLabel: size ? size.label : l.size,
+      colorLabel: color ? color.label : null,
+    };
+  });
+  const first = lines[0] || {};
 
   const rec = existing || {
     sessionId,
     createdAt: new Date().toISOString(),
-    photoId: md.photoId,
-    title: md.title,
-    product: md.product,
-    productLabel: product ? product.label : md.product,
-    size: md.size,
-    sizeLabel: size ? size.label : md.size,
-    color: md.color || null,
-    sku: md.sku,
+    items: lines,
+    // summary of the first print, for older screens
+    photoId: first.photoId,
+    title: lines.length > 1 ? `${first.title} + ${lines.length - 1} more` : first.title,
+    productLabel: first.productLabel,
+    sizeLabel: first.sizeLabel,
+    color: first.color || null,
     amountTotal: session.amount_total,
     currency: session.currency,
     livemode: !!session.livemode,
@@ -90,17 +101,22 @@ export async function placeOrderForSession(sessionId) {
   };
 
   try {
-    const cat = await readCatalog();
-    const photo = findPrintable(cat, md.photoId);
-    if (!photo || !photo.printUrl) throw new Error("No print file for this photo yet");
-    if (!product || !size || priceFor(md.product, md.size) == null) throw new Error("Unknown product or size");
-    const code = finerworksCode(md.product, md.size, md.color, (photo.w || 0) >= (photo.h || 0));
-    if (!code) throw new Error("Unknown product, size or frame colour");
+    if (!lines.length) throw new Error("This checkout has no prints in it");
+    const orderItems = [];
+    for (const l of lines) {
+      const photo = findPrintable(cat, l.photoId);
+      if (!photo || !photo.printUrl) throw new Error(`No print file for “${l.title}” yet`);
+      if (!PRODUCTS[l.product] || priceFor(l.product, l.size) == null) throw new Error("Unknown product or size");
+      const code = finerworksCode(l.product, l.size, l.color, (photo.w || 0) >= (photo.h || 0));
+      if (!code) throw new Error("Unknown product, size or frame colour");
+      l.code = code;
+      orderItems.push({ photo, line: l, code });
+    }
     const c = rec.customer;
     const parts = (c.name || "Customer").trim().split(/\s+/);
     const last = parts.length > 1 ? parts.pop() : "";
     rec.labPo = "SSP-" + sessionId.slice(-24);
-    rec.labCode = code;
+    rec.items = lines;
     rec.labStatus = "sending";
     await saveRecord(rec);
     const body = {
@@ -119,21 +135,19 @@ export async function placeOrderForSession(sessionId) {
             phone: c.phone ? c.phone.slice(0, 20) : null,
             email: c.email || null,
           },
-          order_items: [
-            {
-              product_order_po: rec.labPo,
-              product_qty: 1,
-              product_sku: code,
-              product_title: String(md.title || "Photograph").slice(0, 50),
-              product_image: {
-                pixel_width: photo.w,
-                pixel_height: photo.h,
-                product_url_file: photo.printUrl,
-                product_url_thumbnail: /^https?:/.test(photo.thumb || "") ? photo.thumb : photo.printUrl,
-              },
-              custom_data_1: md.photoId,
+          order_items: orderItems.map(({ photo, line, code }) => ({
+            product_order_po: rec.labPo,
+            product_qty: line.qty,
+            product_sku: code,
+            product_title: String(line.title || "Photograph").slice(0, 50),
+            product_image: {
+              pixel_width: photo.w,
+              pixel_height: photo.h,
+              product_url_file: photo.printUrl,
+              product_url_thumbnail: /^https?:/.test(photo.thumb || "") ? photo.thumb : photo.printUrl,
             },
-          ],
+            custom_data_1: line.photoId,
+          })),
           shipping_code: "SD",
           test_mode: !labLive(),
           custom_data_1: sessionId,
@@ -166,6 +180,7 @@ export function publicSummary(rec, session) {
     product: rec ? rec.productLabel : null,
     size: rec ? rec.sizeLabel : null,
     color: rec ? rec.color : null,
+    items: rec && rec.items ? rec.items.map((l) => ({ photoId: l.photoId, title: l.title, product: l.productLabel, size: l.sizeLabel, color: l.colorLabel, qty: l.qty })) : [],
     shipTo: c.address ? [c.address.city, c.address.state].filter(Boolean).join(", ") : "",
     email,
     status: rec ? (rec.labOrderId ? "sent" : rec.error ? "pending" : "processing") : "processing",

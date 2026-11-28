@@ -450,7 +450,7 @@ async function loadOrders() {
     box.innerHTML = orders.map((o) => {
       const a = o.customer?.address || {};
       const status = o.labOrderId ? `<span class="ok">Sent to FinerWorks · ${esc(o.labOrderId)}${o.labMode === "test" ? " (test order, not printed)" : ""}</span>` : `<span class="miss">Needs attention: ${esc(o.error || "not sent yet")}</span>`;
-      return `<div class="row-item order"><div><b>${esc(o.title)}</b><small>${esc(o.productLabel)} · ${esc(o.sizeLabel)}${o.color ? " · " + esc(o.color) + " frame" : ""} · ${fmt(o.amountTotal, o.currency)}${o.livemode ? "" : " · test payment"}</small><small>${esc(o.customer?.name)} · ${esc([a.city, a.state].filter(Boolean).join(", "))} · ${esc(o.customer?.email)}</small><small>${new Date(o.createdAt).toLocaleString()}</small></div>${status}</div>`;
+      return `<div class="row-item order"><div>${(o.items && o.items.length ? o.items : [{ title: o.title, productLabel: o.productLabel, sizeLabel: o.sizeLabel, colorLabel: o.color, qty: 1 }]).map((i) => `<b>${i.qty > 1 ? i.qty + " × " : ""}${esc(i.title)}</b><small>${esc(i.productLabel)} · ${esc(i.sizeLabel)}${i.colorLabel ? " · " + esc(i.colorLabel) + " frame" : ""}</small>`).join("")}<small>Paid ${fmt(o.amountTotal, o.currency)}${o.livemode ? "" : " · test payment"}</small><small>${esc(o.customer?.name)} · ${esc([a.city, a.state].filter(Boolean).join(", "))} · ${esc(o.customer?.email)}</small><small>${new Date(o.createdAt).toLocaleString()}</small></div>${status}</div>`;
     }).join("");
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }

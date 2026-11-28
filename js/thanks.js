@@ -19,8 +19,18 @@
         var fig = document.querySelector('.grid figure[data-id="' + d.photoId + '"]');
         var img = document.getElementById("th-img");
         img.hidden = true;
-        document.getElementById("th-photo").textContent = d.title || "";
-        document.getElementById("th-item").textContent = [d.product, d.size, d.color ? d.color + " frame" : null].filter(Boolean).join(" · ");
+        try { localStorage.removeItem("ssp-cart"); } catch (e) {}
+        var cb = document.querySelector(".cart-btn"); if (cb) cb.hidden = true;
+        var its = d.items && d.items.length ? d.items : [{ title: d.title, product: d.product, size: d.size, color: d.color, qty: 1 }];
+        var n = its.reduce(function (a, i) { return a + (i.qty || 1); }, 0);
+        document.getElementById("th-photo").textContent = its.length > 1 || n > 1 ? n + " prints" : (its[0].title || "");
+        var itemEl = document.getElementById("th-item");
+        itemEl.textContent = "";
+        its.forEach(function (i) {
+          var line = document.createElement("span"); line.style.display = "block";
+          line.textContent = (its.length > 1 || n > 1 ? (i.qty > 1 ? i.qty + " × " : "") + i.title + ": " : "") + [i.product, i.size, i.color ? i.color + " frame" : null].filter(Boolean).join(" · ");
+          itemEl.appendChild(line);
+        });
         document.getElementById("th-ship").textContent = d.shipTo ? "Shipping to " + d.shipTo : "";
         document.getElementById("th-ref").textContent = (d.reference ? "Order reference " + d.reference : "") + (d.testMode ? " · test order, no charge" : "");
       })
