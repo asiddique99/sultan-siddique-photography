@@ -4,5 +4,11 @@
   "type": "module",
   "dependencies": {
     "@vercel/blob": "2.8.2"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
