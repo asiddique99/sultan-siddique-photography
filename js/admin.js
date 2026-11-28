@@ -471,7 +471,8 @@ function renderSetup() {
     row(s.stripe, `Stripe secret key${s.stripeMode ? ` (${s.stripeMode} mode)` : ""}`, "Add STRIPE_SECRET_KEY in Vercel (Stripe Dashboard → Developers → API keys).") +
     row(s.stripeWebhook, "Stripe webhook", "Optional but recommended: add a webhook in Stripe pointing to /api/stripe-webhook and put its signing secret in STRIPE_WEBHOOK_SECRET.") +
     row(s.lab, `FinerWorks API keys${s.labMode ? ` (${s.labMode} orders)` : ""}`, "Add FINERWORKS_WEB_API_KEY and FINERWORKS_APP_KEY in Vercel (FinerWorks → My Account → API / Connections). Orders stay in test mode until FINERWORKS_LIVE is set to true.") +
-    `<p class="hint">${s.stripe && s.lab && s.blob ? (s.stripeMode === "live" && s.labMode === "live" ? "The shop is live: real payments, real prints." : "The shop is in test mode: use Stripe test cards; FinerWorks receives test orders and prints nothing.") : "The shop opens once Stripe, FinerWorks and photo storage are all connected."}</p>`;
+    (s.stripeMode === "live" && s.labMode === "test" ? `<p class="err">The shop is closed: Stripe has a live key but FinerWorks is in test mode, so customers would pay for prints that never get made. Add FINERWORKS_LIVE = true in Vercel (after switching the FinerWorks app key to live), or use a Stripe test key.</p>` :
+    `<p class="hint">${s.stripe && s.lab && s.blob ? (s.stripeMode === "live" && s.labMode === "live" ? "The shop is live: real payments, real prints." : "The shop is in test mode: use Stripe test cards; FinerWorks receives test orders and prints nothing.") : "The shop opens once Stripe, FinerWorks and photo storage are all connected."}</p>`);
 }
 $("#check-products").addEventListener("click", async (e) => {
   const box = $("#products-result"); e.target.disabled = true; box.textContent = "Asking FinerWorks…";

@@ -8,8 +8,9 @@ import { PRODUCTS, SIZES, CURRENCY, COUNTRIES, CART_MAX_LINES, CART_MAX_QTY, all
 import { stripe } from "./_lib/stripe.js";
 import { placeOrderForSession, publicSummary } from "./_lib/orders.js";
 
+// Never take real payments for orders the lab would treat as tests (nothing would be printed).
 function shopEnabled(k) {
-  return k.stripe && k.lab && k.blob;
+  return !!(k.stripe && k.lab && k.blob && !(k.stripeMode === "live" && k.labMode !== "live"));
 }
 
 export async function GET(request) {
