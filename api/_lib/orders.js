@@ -1,10 +1,10 @@
-// Turn a paid Stripe Checkout session into a Prodigi print order (safe to call more than once).
+// Turn a paid Stripe Checkout session into a FinerWorks print order (safe to call more than once).
 import crypto from "node:crypto";
 import { put, list } from "@vercel/blob";
 import { stripe } from "./stripe.js";
-import { prodigi } from "./prodigi.js";
+import { finerworks } from "./finerworks.js";
 import { readCatalog, findPrintable, readText } from "./catalog.js";
-import { PRODUCTS, SIZES, priceFor } from "./shop.js";
+import { PRODUCTS, SIZES, priceFor, finerworksCode, labLive } from "./shop.js";
 
 // Each order record lives at a name only the server can work out (it includes a keyed hash),
 // so it can be read without listing and the buyer's address is not at a guessable URL.
@@ -49,7 +49,9 @@ export async function placeOrderForSession(sessionId) {
   const session = await stripe("GET", `/checkout/sessions/${sessionId}`);
   const md = session.metadata || {};
   const existing = await readRecord(sessionId);
-  if (existing && existing.prodigiOrderId) return { record: existing, session };
+  if (existing && existing.labOrderId) return { record: existing, session };
+  // The webhook and the thank-you page can arrive at the same moment: let only one of them send the order.
+  if (existing && existing.labStatus === "sending" && Date.now() - Date.parse(existing.updatedAt || 0) < 120000) return { record: existing, session };
   if (session.payment_status !== "paid") return { record: existing, session, unpaid: true };
 
   const ship = (session.collected_information && session.collected_information.shipping_details) || session.shipping_details || {};
@@ -92,44 +94,63 @@ export async function placeOrderForSession(sessionId) {
     const photo = findPrintable(cat, md.photoId);
     if (!photo || !photo.printUrl) throw new Error("No print file for this photo yet");
     if (!product || !size || priceFor(md.product, md.size) == null) throw new Error("Unknown product or size");
+    const code = finerworksCode(md.product, md.size, md.color, (photo.w || 0) >= (photo.h || 0));
+    if (!code) throw new Error("Unknown product, size or frame colour");
     const c = rec.customer;
-    const item = {
-      merchantReference: md.photoId,
-      sku: md.sku,
-      quantity: 1,
-      sizing: "fillPrintArea",
-      assets: [{ printArea: "default", url: photo.printUrl }],
-    };
-    if (md.color) item.attributes = { color: md.color };
+    const parts = (c.name || "Customer").trim().split(/\s+/);
+    const last = parts.length > 1 ? parts.pop() : "";
+    rec.labPo = "SSP-" + sessionId.slice(-24);
+    rec.labCode = code;
+    rec.labStatus = "sending";
+    await saveRecord(rec);
     const body = {
-      merchantReference: sessionId,
-      shippingMethod: "standard",
-      recipient: {
-        name: c.name || "Customer",
-        email: c.email || undefined,
-        phoneNumber: c.phone ? c.phone.slice(0, 20) : undefined,
-        address: {
-          line1: c.address.line1,
-          line2: c.address.line2 || undefined,
-          townOrCity: c.address.city,
-          stateOrCounty: c.address.state || undefined,
-          postalOrZipCode: c.address.postalCode,
-          countryCode: c.address.country,
+      orders: [
+        {
+          order_po: rec.labPo,
+          recipient: {
+            first_name: parts.join(" ").slice(0, 50),
+            last_name: last.slice(0, 50),
+            address_1: c.address.line1,
+            address_2: c.address.line2 || null,
+            city: c.address.city,
+            state_code: c.address.state || null,
+            zip_postal_code: c.address.postalCode,
+            country_code: String(c.address.country || "US").toLowerCase(),
+            phone: c.phone ? c.phone.slice(0, 20) : null,
+            email: c.email || null,
+          },
+          order_items: [
+            {
+              product_order_po: rec.labPo,
+              product_qty: 1,
+              product_sku: code,
+              product_title: String(md.title || "Photograph").slice(0, 50),
+              product_image: {
+                pixel_width: photo.w,
+                pixel_height: photo.h,
+                product_url_file: photo.printUrl,
+                product_url_thumbnail: /^https?:/.test(photo.thumb || "") ? photo.thumb : photo.printUrl,
+              },
+              custom_data_1: md.photoId,
+            },
+          ],
+          shipping_code: "SD",
+          test_mode: !labLive(),
+          custom_data_1: sessionId,
+          source: "sultan-siddique-photography",
         },
-      },
-      items: [item],
-      metadata: { stripeSession: sessionId, photo: String(md.title || "").slice(0, 400) },
-      submit: true,
+      ],
+      validate_only: false,
     };
-    const res = await prodigi("POST", "/orders", body, { "Idempotency-Key": sessionId });
-    const o = (res && res.data) || res || {};
-    rec.prodigiOrderId = o.id || o.orderId || null;
-    rec.prodigiStatus = o.status || "accepted";
-    rec.prodigiMode = (process.env.PRODIGI_API_KEY || "").startsWith("live_") ? "live" : "sandbox";
+    const res = await finerworks("submit_orders_v2", body);
+    const o = (res && res.orders && res.orders[0]) || {};
+    rec.labOrderId = String(o.order_confirmation_id || o.order_id || o.order_guid || rec.labPo);
+    rec.labStatus = "submitted";
+    rec.labMode = labLive() ? "live" : "test";
     rec.error = null;
   } catch (e) {
     rec.error = String(e.message || e).slice(0, 600);
-    rec.prodigiStatus = "needs attention";
+    rec.labStatus = "needs attention";
   }
   await saveRecord(rec);
   return { record: rec, session };
@@ -147,7 +168,7 @@ export function publicSummary(rec, session) {
     color: rec ? rec.color : null,
     shipTo: c.address ? [c.address.city, c.address.state].filter(Boolean).join(", ") : "",
     email,
-    status: rec ? (rec.prodigiOrderId ? "sent" : rec.error ? "pending" : "processing") : "processing",
+    status: rec ? (rec.labOrderId ? "sent" : rec.error ? "pending" : "processing") : "processing",
     reference: rec ? rec.sessionId.slice(-10).toUpperCase() : "",
     testMode: session ? !session.livemode : false,
   };

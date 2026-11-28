@@ -441,7 +441,7 @@ async function loadOrders() {
     if (!orders.length) { box.innerHTML = `<p class="hint">No orders yet.</p>`; return; }
     box.innerHTML = orders.map((o) => {
       const a = o.customer?.address || {};
-      const status = o.prodigiOrderId ? `<span class="ok">Sent to Prodigi · ${esc(o.prodigiOrderId)}${o.prodigiMode === "sandbox" ? " (test)" : ""}</span>` : `<span class="miss">Needs attention: ${esc(o.error || "not sent yet")}</span>`;
+      const status = o.labOrderId ? `<span class="ok">Sent to FinerWorks · ${esc(o.labOrderId)}${o.labMode === "test" ? " (test order, not printed)" : ""}</span>` : `<span class="miss">Needs attention: ${esc(o.error || "not sent yet")}</span>`;
       return `<div class="row-item order"><div><b>${esc(o.title)}</b><small>${esc(o.productLabel)} · ${esc(o.sizeLabel)}${o.color ? " · " + esc(o.color) + " frame" : ""} · ${fmt(o.amountTotal, o.currency)}${o.livemode ? "" : " · test payment"}</small><small>${esc(o.customer?.name)} · ${esc([a.city, a.state].filter(Boolean).join(", "))} · ${esc(o.customer?.email)}</small><small>${new Date(o.createdAt).toLocaleString()}</small></div>${status}</div>`;
     }).join("");
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
@@ -462,16 +462,16 @@ function renderSetup() {
     row(s.blob, "Photo storage (Vercel Blob)", "Connect a Blob store to the project in Vercel.") +
     row(s.stripe, `Stripe secret key${s.stripeMode ? ` (${s.stripeMode} mode)` : ""}`, "Add STRIPE_SECRET_KEY in Vercel (Stripe Dashboard → Developers → API keys).") +
     row(s.stripeWebhook, "Stripe webhook", "Optional but recommended: add a webhook in Stripe pointing to /api/stripe-webhook and put its signing secret in STRIPE_WEBHOOK_SECRET.") +
-    row(s.prodigi, `Prodigi API key${s.prodigiMode ? ` (${s.prodigiMode})` : ""}`, "Add PRODIGI_API_KEY in Vercel (Prodigi dashboard → Settings → API).") +
-    `<p class="hint">${s.stripe && s.prodigi && s.blob ? (s.stripeMode === "live" && s.prodigiMode === "live" ? "The shop is live: real payments, real prints." : "The shop is in test mode: use Stripe test cards; no real prints are made.") : "The shop opens once Stripe, Prodigi and photo storage are all connected."}</p>`;
+    row(s.lab, `FinerWorks API keys${s.labMode ? ` (${s.labMode} orders)` : ""}`, "Add FINERWORKS_WEB_API_KEY and FINERWORKS_APP_KEY in Vercel (FinerWorks → My Account → API / Connections). Orders stay in test mode until FINERWORKS_LIVE is set to true.") +
+    `<p class="hint">${s.stripe && s.lab && s.blob ? (s.stripeMode === "live" && s.labMode === "live" ? "The shop is live: real payments, real prints." : "The shop is in test mode: use Stripe test cards; FinerWorks receives test orders and prints nothing.") : "The shop opens once Stripe, FinerWorks and photo storage are all connected."}</p>`;
 }
 $("#check-products").addEventListener("click", async (e) => {
-  const box = $("#products-result"); e.target.disabled = true; box.textContent = "Asking Prodigi…";
+  const box = $("#products-result"); e.target.disabled = true; box.textContent = "Asking FinerWorks…";
   try {
-    const { results } = await api("check-products", {});
-    box.innerHTML = `<table class="tbl"><thead><tr><th>Product</th><th>Size</th><th>Prodigi cost</th><th>Shipping</th><th>Your price</th><th>Profit before tax</th></tr></thead><tbody>${results.map((r) => r.ok
-      ? `<tr><td>${esc(r.product)}</td><td>${esc(r.size)}</td><td>$${r.cost?.toFixed(2)}</td><td>$${r.shipping?.toFixed(2)}</td><td>$${r.price.toFixed(2)} + $${r.shippingCharged.toFixed(2)}</td><td>$${(r.price + r.shippingCharged - (r.cost || 0) - (r.shipping || 0)).toFixed(2)}</td></tr>`
-      : `<tr class="bad"><td>${esc(r.product)}</td><td>${esc(r.size)}</td><td colspan="4">${esc(r.sku)}: ${esc(r.error)}</td></tr>`).join("")}</tbody></table>`;
+    const { results, note } = await api("check-products", {});
+    box.innerHTML = `<table class="tbl"><thead><tr><th>Product</th><th>Size</th><th>FinerWorks cost</th><th>Customer pays</th><th>Profit before lab shipping</th></tr></thead><tbody>${results.map((r) => r.ok
+      ? `<tr><td>${esc(r.product)}</td><td>${esc(r.size)}</td><td>$${r.cost.toFixed(2)}</td><td>$${r.price.toFixed(2)} + $${r.shippingCharged.toFixed(2)} shipping</td><td>$${(r.price + r.shippingCharged - r.cost).toFixed(2)}</td></tr>`
+      : `<tr class="bad"><td>${esc(r.product)}</td><td>${esc(r.size)}</td><td colspan="3">${esc(r.sku)}: ${esc(r.error)}</td></tr>`).join("")}</tbody></table>${note ? `<p class="hint">${esc(note)}</p>` : ""}`;
   } catch (err) { box.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
   finally { e.target.disabled = false; }
 });

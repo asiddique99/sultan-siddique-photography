@@ -9,7 +9,7 @@ import { stripe } from "./_lib/stripe.js";
 import { placeOrderForSession, publicSummary } from "./_lib/orders.js";
 
 function shopEnabled(k) {
-  return k.stripe && k.prodigi && k.blob;
+  return k.stripe && k.lab && k.blob;
 }
 
 export async function GET(request) {
@@ -35,7 +35,7 @@ export async function GET(request) {
   return json(
     {
       enabled: shopEnabled(k),
-      testMode: k.stripeMode === "test" || k.prodigiMode === "sandbox",
+      testMode: k.stripeMode === "test" || k.labMode === "test",
       ...publicProducts(),
       printable,
       printSizes: Object.fromEntries(seedPhotos().filter((p) => cat.printFiles[p.id]).map((p) => [p.id, [cat.printFiles[p.id].w, cat.printFiles[p.id].h]])),
@@ -75,7 +75,7 @@ export async function POST(request) {
     title: photo.title.slice(0, 200),
     product,
     size,
-    sku: skuFor(product, size),
+    sku: skuFor(product, size, color),
     ...(color ? { color } : {}),
   };
   try {
@@ -104,7 +104,7 @@ export async function POST(request) {
             type: "fixed_amount",
             display_name: "Standard shipping",
             fixed_amount: { amount: p.shipping, currency: CURRENCY },
-            delivery_estimate: { minimum: { unit: "business_day", value: 5 }, maximum: { unit: "business_day", value: 12 } },
+            delivery_estimate: { minimum: { unit: "business_day", value: p.delivery[0] }, maximum: { unit: "business_day", value: p.delivery[1] } },
           },
         },
       ],

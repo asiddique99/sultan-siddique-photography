@@ -4,8 +4,8 @@ import { del } from "@vercel/blob";
 import { json, readJson } from "./_lib/http.js";
 import { passwordMatches, sessionCookie, clearCookie, isAdmin } from "./_lib/auth.js";
 import { readCatalog, writeCatalog, seedPhotos, collections, blobReady } from "./_lib/catalog.js";
-import { keysStatus, PRODUCTS, SIZES, skuFor, priceFor } from "./_lib/shop.js";
-import { prodigi } from "./_lib/prodigi.js";
+import { keysStatus, PRODUCTS, SIZES, priceFor, finerworksCode } from "./_lib/shop.js";
+import { finerworks } from "./_lib/finerworks.js";
 import { stripe } from "./_lib/stripe.js";
 import { listRecords, placeOrderForSession } from "./_lib/orders.js";
 
@@ -234,37 +234,37 @@ export async function POST(request) {
   }
 
   if (action === "check-products") {
-    if (!process.env.PRODIGI_API_KEY) return json({ error: "Add the Prodigi API key in Vercel first." }, 503);
-    const address = { line1: "1 Market Square", townOrCity: "Knoxville", stateOrCounty: "TN", postalOrZipCode: "37902", countryCode: "US" };
-    const jobs = [];
+    if (!keysStatus().lab) return json({ error: "Add the FinerWorks keys in Vercel first." }, 503);
+    const rows = [];
     for (const [pid, p] of Object.entries(PRODUCTS)) {
       for (const s of SIZES) {
-        const sku = skuFor(pid, s.code);
-        const item = { catalogueVariantId: sku, quantity: 1 };
-        if (p.colors) item.attributes = { color: p.colors[0].id };
-        jobs.push(
-          prodigi("POST", "/quotes/order", { items: [item], shippingAddress: address, currencyCode: "USD" })
-            .then((r) => {
-              const q = (r && r.data) || r || {};
-              const amt = (m) => (m && m.amount != null ? Number(m.amount) : null);
-              return { product: p.label, size: s.label, sku, ok: true, cost: amt(q.items), shipping: amt(q.shipping), tax: amt(q.tax), total: amt(q.total), price: priceFor(pid, s.code) / 100, shippingCharged: p.shipping / 100 };
-            })
-            .catch((e) => ({ product: p.label, size: s.label, sku, ok: false, error: e.message }))
-        );
+        for (const color of p.colors || [null]) rows.push({ pid, p, s, color, code: finerworksCode(pid, s.code, color && color.id, true) });
       }
     }
-    return json({ results: await Promise.all(jobs) });
+    try {
+      const r = await finerworks("get_prices", { products: rows.map((x) => ({ product_qty: 1, product_sku: x.code })) });
+      const prices = (r && r.prices) || [];
+      const results = rows.map((x, i) => {
+        const q = prices.find((pr) => pr.product_code === x.code || pr.product_sku === x.code) || prices[i];
+        const base = { product: x.p.label + (x.color ? ` (${x.color.label})` : ""), size: x.s.label, sku: x.code, price: priceFor(x.pid, x.s.code) / 100, shippingCharged: x.p.shipping / 100 };
+        if (!q || q.total_price == null || Number(q.total_price) <= 0) return { ...base, ok: false, error: (q && q.info) || "FinerWorks did not return a price for this product" };
+        return { ...base, ok: true, cost: Number(q.total_price) };
+      });
+      return json({ results, note: "Shipping is charged by FinerWorks per order (about $10–$40 by size); it is not included in the cost column." });
+    } catch (e) {
+      return json({ error: e.message }, 502);
+    }
   }
 
   if (action === "sync-orders") {
-    if (!process.env.STRIPE_SECRET_KEY || !process.env.PRODIGI_API_KEY) return json({ error: "Add the Stripe and Prodigi keys first." }, 503);
+    if (!process.env.STRIPE_SECRET_KEY || !keysStatus().lab) return json({ error: "Add the Stripe and FinerWorks keys first." }, 503);
     const list = await stripe("GET", "/checkout/sessions", { limit: 30, status: "complete" });
     let checked = 0, sent = 0, problems = 0;
     for (const s of list.data || []) {
       if (s.payment_status !== "paid" || !s.metadata || !s.metadata.photoId) continue;
       checked++;
       const { record } = await placeOrderForSession(s.id);
-      if (record && record.prodigiOrderId) sent++;
+      if (record && record.labOrderId) sent++;
       else problems++;
     }
     return json({ ok: true, checked, sent, problems });

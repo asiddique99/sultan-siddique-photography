@@ -1,4 +1,4 @@
-// Stripe calls this when a checkout is paid; the order is then sent to Prodigi.
+// Stripe calls this when a checkout is paid; the order is then sent to FinerWorks.
 import { json } from "./_lib/http.js";
 import { verifyWebhook } from "./_lib/stripe.js";
 import { placeOrderForSession } from "./_lib/orders.js";
