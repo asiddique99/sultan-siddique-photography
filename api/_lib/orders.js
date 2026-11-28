@@ -149,7 +149,7 @@ export async function placeOrderForSession(sessionId) {
             custom_data_1: line.photoId,
           })),
           shipping_code: "SD",
-          test_mode: !labLive(),
+          test_mode: !labLive() || !session.livemode, // a Stripe test payment never becomes a real print order
           custom_data_1: sessionId,
           source: "sultan-siddique-photography",
         },
@@ -160,7 +160,7 @@ export async function placeOrderForSession(sessionId) {
     const o = (res && res.orders && res.orders[0]) || {};
     rec.labOrderId = String(o.order_confirmation_id || o.order_id || o.order_guid || rec.labPo);
     rec.labStatus = "submitted";
-    rec.labMode = labLive() ? "live" : "test";
+    rec.labMode = labLive() && session.livemode ? "live" : "test";
     rec.error = null;
   } catch (e) {
     rec.error = String(e.message || e).slice(0, 600);
