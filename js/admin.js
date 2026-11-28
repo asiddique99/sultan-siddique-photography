@@ -16,6 +16,11 @@ async function api(action, body) {
 }
 function slug(s) { return String(s).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "photo"; }
 function largest(w, h) { const L = Math.max(w, h); const ok = SIZES.filter(([, l]) => L / l >= MIN_PPI); return ok.length ? ok[ok.length - 1][0] + " in" : "too small to print"; }
+function minLongPx() { return Math.min(...SIZES.map(([, l]) => l)) * MIN_PPI; }
+function tooSmall(w, h) { return Math.max(w, h) < minLongPx(); }
+function smallWarning(w, h) {
+  return `<p class="up-warn">⚠ Too small to sell as a print. This file is ${Math.max(w, h)} px on its long side; the smallest print (8 × 12 in) needs at least ${minLongPx()} px. It will show in the gallery, but visitors won't be able to buy it. To sell it, upload the full-size original from the camera or phone (not a copy saved from a message, email or website).</p>`;
+}
 function setProg(el, pct, text) { el.hidden = false; el.querySelector("i").style.width = Math.max(2, Math.min(100, pct)) + "%"; el.querySelector("span").textContent = text; }
 
 let me = null;
@@ -98,6 +103,7 @@ async function addFiles(fileList) {
     el.innerHTML = `<img src="${url}" alt="">
       <div class="up-item-body">
         <div class="up-item-head"><b>${esc(file.name)}</b><small>${size.w} × ${size.h} px · largest print ${largest(size.w, size.h)}</small><button type="button" class="up-remove" aria-label="Remove ${esc(file.name)}">×</button></div>
+        ${tooSmall(size.w, size.h) ? smallWarning(size.w, size.h) : ""}
         <div class="fields compact">
           <div><label for="t-${k}">Title</label><input id="t-${k}" class="f-title" maxlength="80" value="${esc(titleFrom(file.name))}"></div>
           <div><label for="p-${k}">Place</label><input id="p-${k}" class="f-place" maxlength="80" value="${esc($("#up-all-place").value.trim())}"></div>
@@ -250,7 +256,8 @@ $("#up-form").addEventListener("submit", async (e) => {
   await save();
   setProg(prog, 100, `Done: ${published} published${failed ? `, ${failed} need attention` : ""}.`);
   busy = false; updateCount();
-  if (published) $("#up-ok").innerHTML = `Published ${published} photo${published > 1 ? "s" : ""}. ${published > 1 ? "They appear" : "It appears"} on the site within a minute. <a href="/#shop">View the shop</a>`;
+  const small = items.filter((i) => i.state === "done" && tooSmall(i.w, i.h)).length;
+  if (published) $("#up-ok").innerHTML = `Published ${published} photo${published > 1 ? "s" : ""}. ${published > 1 ? "They appear" : "It appears"} on the site within a minute.${small ? ` <b>${small} ${small > 1 ? "are" : "is"} too small to sell as a print</b> (marked above); upload the full-size original${small > 1 ? "s" : ""} to sell ${small > 1 ? "them" : "it"}.` : ""} <a href="/#shop">View the shop</a>`;
   if (failed) $("#up-err").textContent = `${failed} photo${failed > 1 ? "s" : ""} did not upload. Fix anything marked in red and press Upload again; published photos won't be sent twice.`;
   try { me = await api("me"); fillCollections(); } catch {}
   setTimeout(() => (prog.hidden = true), 2500);
@@ -295,7 +302,8 @@ function renderPhotos() {
       <div class="ph-info">
         <b>${esc(p.title)}</b>
         <small>${esc(p.col)} · ${esc(p.place)} · ${esc(p.year)}</small>
-        <small><span class="badge ${p.hidden ? "off" : "on"}">${p.hidden ? "Removed" : "On site"}</span> ${p.uploaded ? "Uploaded here" : "Original set"}${p.print ? ` · prints up to ${esc(p.print)}` : ""}</small>
+        <small><span class="badge ${p.hidden ? "off" : "on"}">${p.hidden ? "Removed" : "On site"}</span> ${p.uploaded ? "Uploaded here" : "Original set"}${p.print && p.print !== "too small to print" ? ` · prints up to ${esc(p.print)}` : ""}</small>
+        ${p.print === "too small to print" ? `<small class="ph-warn"><span class="badge warn">Can't be sold as a print</span> File is too small. Upload the full-size original to sell it.</small>` : ""}
       </div>
       <div class="ph-acts">
         <button type="button" class="cta small" data-one="${p.hidden ? "show" : "hide"}">${p.hidden ? "Put back" : "Remove"}</button>

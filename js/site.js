@@ -154,13 +154,13 @@
     '<div class="lb-top"><span class="lb-count"></span><button type="button" class="lb-close">Close</button></div>' +
     '<div class="lb-stage"><img alt=""><button type="button" class="lb-nav lb-prev" aria-label="Previous photo">' + arrow("M15 4 7 12l8 8") + '</button>' +
     '<button type="button" class="lb-nav lb-next" aria-label="Next photo">' + arrow("M9 4l8 8-8 8") + '</button></div>' +
-    '<div class="lb-bottom"><div class="lb-cap"><h3></h3><p></p><span class="lb-exif"></span></div><div class="lb-actions"><a class="lb-ig" target="_blank" rel="noopener"></a><button type="button" class="lb-buy" hidden>Buy a print</button><a class="lb-print" href="about.html#prints">Inquire about a print</a></div></div>' +
+    '<div class="lb-bottom"><div class="lb-cap"><h3></h3><p></p><span class="lb-exif"></span></div><div class="lb-actions"><a class="lb-ig" target="_blank" rel="noopener"></a><button type="button" class="lb-buy" hidden>Buy a print</button><span class="lb-note" hidden>Not available as a print: this file is too small for a sharp print.</span><a class="lb-print" href="about.html#prints">Inquire about a print</a></div></div>' +
     '<aside class="buy" role="dialog" aria-modal="true" aria-labelledby="buy-h" hidden></aside>';
   document.body.appendChild(lb);
   var igSrc = document.querySelector(".nav-ig a");
   var lbIg = lb.querySelector(".lb-ig");
   if (igSrc) { lbIg.href = igSrc.href; lbIg.innerHTML = igSrc.querySelector("svg").outerHTML + "<span>" + igSrc.querySelector("span").textContent + "</span>"; lbIg.setAttribute("aria-label", "Instagram " + igSrc.querySelector("span").textContent); } else { lbIg.remove(); }
-  var lbImg = lb.querySelector(".lb-stage img"), lbBuy = lb.querySelector(".lb-buy"), lbPrint = lb.querySelector(".lb-print"), buyEl = lb.querySelector(".buy");
+  var lbImg = lb.querySelector(".lb-stage img"), lbBuy = lb.querySelector(".lb-buy"), lbPrint = lb.querySelector(".lb-print"), buyEl = lb.querySelector(".buy"), lbNote = lb.querySelector(".lb-note");
   var items = [], idx = 0, lastFocus = null;
   var lbWm = document.createElement("a"); lbWm.className = "wm-link";
   if (igHref) { lbWm.href = igHref; lbWm.target = "_blank"; lbWm.rel = "noopener"; lbWm.title = "Instagram " + igLabel; lbWm.setAttribute("aria-label", "Instagram " + igLabel); lb.querySelector(".lb-stage").appendChild(lbWm); }
@@ -182,7 +182,8 @@
     lb.querySelector(".lb-exif").textContent = d.exif || "";
     lb.querySelector(".lb-count").textContent = String(idx + 1).padStart(2, "0") + " / " + String(items.length).padStart(2, "0");
     var buyable = canBuy(f);
-    lbBuy.hidden = !buyable; lbPrint.hidden = buyable;
+    var tooSmall = !buyable && !!(shop && shop.enabled && shop.printable.indexOf(f.dataset.id) >= 0 && !allowed(f).length);
+    lbBuy.hidden = !buyable; lbPrint.hidden = buyable; lbNote.hidden = !tooSmall;
     if (shop && shop.enabled) lbBuy.textContent = "Buy a print · from " + money(fromPrice());
     [items[idx + 1], items[idx - 1]].forEach(function (n) { if (n) { var p = new Image(); p.src = n.dataset.full; } });
   }
