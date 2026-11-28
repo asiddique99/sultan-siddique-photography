@@ -37,6 +37,38 @@ function allCollections(cat) {
   return base;
 }
 
+// Check one uploaded photo's details and turn them into a catalog entry.
+function buildPhoto(b, known) {
+  if (!dims(b.l) || !dims(b.s) || !dims(b.original)) return { error: "The upload did not finish. Please try again." };
+  const title = clean(b.title, 80), place = clean(b.place, 80);
+  if (!title || !place) return { error: "Please add a title and a place." };
+  let key = clean(b.collection, 40), colTitle = null;
+  if (b.newCollection) {
+    colTitle = clean(b.newCollection, 40);
+    if (!colTitle) return { error: "Please name the new collection." };
+    key = slugify(colTitle);
+    const hit = known.find((c) => c.key === key);
+    if (hit) colTitle = hit.title;
+  } else {
+    const hit = known.find((c) => c.key === key);
+    if (!hit) return { error: "Please choose a collection." };
+    colTitle = hit.title;
+  }
+  const wm = Array.isArray(b.wm) && b.wm.length === 4 && b.wm.every(Number.isFinite) ? b.wm.map((v) => Math.round(v * 1000) / 1000) : null;
+  return {
+    photo: {
+      id: `${slugify(title)}-${Math.random().toString(36).slice(2, 6)}`,
+      title, place,
+      collection: key,
+      collectionTitle: colTitle,
+      year: /^\d{4}$/.test(String(b.year)) ? String(b.year) : String(new Date().getFullYear()),
+      l: b.l, s: b.s, original: b.original, wm,
+      createdAt: new Date().toISOString(),
+      hidden: false,
+    },
+  };
+}
+
 export async function GET(request) {
   const action = new URL(request.url).searchParams.get("action");
   const admin = isAdmin(request);
@@ -99,37 +131,32 @@ export async function POST(request) {
   const b = (await readJson(request)) || {};
 
   if (action === "photo-add") {
-    if (!dims(b.l) || !dims(b.s) || !dims(b.original)) return json({ error: "The upload did not finish. Please try again." }, 400);
-    const title = clean(b.title, 80), place = clean(b.place, 80);
-    if (!title || !place) return json({ error: "Please add a title and a place." }, 400);
     const cat = await readCatalog({ fresh: true });
-    let key = clean(b.collection, 40), colTitle = null;
-    const known = allCollections(cat);
-    if (b.newCollection) {
-      colTitle = clean(b.newCollection, 40);
-      if (!colTitle) return json({ error: "Please name the new collection." }, 400);
-      key = slugify(colTitle);
-      const hit = known.find((c) => c.key === key);
-      if (hit) colTitle = hit.title;
-    } else {
-      const hit = known.find((c) => c.key === key);
-      if (!hit) return json({ error: "Please choose a collection." }, 400);
-      colTitle = hit.title;
-    }
-    const wm = Array.isArray(b.wm) && b.wm.length === 4 && b.wm.every(Number.isFinite) ? b.wm.map((v) => Math.round(v * 1000) / 1000) : null;
-    const photo = {
-      id: `${slugify(title)}-${Math.random().toString(36).slice(2, 6)}`,
-      title, place,
-      collection: key,
-      collectionTitle: colTitle,
-      year: /^\d{4}$/.test(String(b.year)) ? String(b.year) : String(new Date().getFullYear()),
-      l: b.l, s: b.s, original: b.original, wm,
-      createdAt: new Date().toISOString(),
-      hidden: false,
-    };
-    cat.photos.unshift(photo);
+    const r = buildPhoto(b, allCollections(cat));
+    if (r.error) return json({ error: r.error }, 400);
+    cat.photos.unshift(r.photo);
     await writeCatalog(cat);
-    return json({ ok: true, photo });
+    return json({ ok: true, photo: r.photo });
+  }
+
+  if (action === "photos-add") {
+    // Batch: [{...same fields as photo-add}], saved to the catalog in one write.
+    if (!Array.isArray(b.photos) || !b.photos.length || b.photos.length > 50) return json({ error: "Send between 1 and 50 photos." }, 400);
+    const cat = await readCatalog({ fresh: true });
+    const known = allCollections(cat);
+    const results = [], added = [];
+    for (const item of b.photos) {
+      const r = buildPhoto(item || {}, known);
+      if (r.error) { results.push({ ok: false, error: r.error }); continue; }
+      if (!known.some((c) => c.key === r.photo.collection)) known.push({ key: r.photo.collection, title: r.photo.collectionTitle });
+      added.push(r.photo);
+      results.push({ ok: true, photo: r.photo });
+    }
+    if (added.length) {
+      cat.photos.unshift(...added); // keep the order Sultan selected them in, at the top
+      await writeCatalog(cat);
+    }
+    return json({ ok: true, saved: added.length, results });
   }
 
   if (action === "photo-update") {

@@ -51,40 +51,100 @@ document.querySelectorAll(".tabs [role=tab]").forEach((t) => t.addEventListener(
   ({ photos: loadPhotos, printfiles: loadPrintFiles, orders: loadOrders, setup: renderSetup })[t.dataset.tab]?.();
 }));
 
-/* ---------- Upload a new photo ---------- */
+/* ---------- Upload photos (one or many) ---------- */
 let logoImg = null;
 function loadLogo() {
   if (logoImg) return Promise.resolve(logoImg);
   return new Promise((res, rej) => { const i = new Image(); i.onload = () => res((logoImg = i)); i.onerror = () => rej(new Error("Could not load the logo")); i.src = "/img/logo-badge.png"; });
 }
+function colOptions(selected) {
+  return (me.collections || []).map((c) => `<option value="${esc(c.key)}"${c.key === selected ? " selected" : ""}>${esc(c.title)}</option>`).join("") +
+    `<option value="__new"${selected === "__new" ? " selected" : ""}>New collection…</option>`;
+}
 function fillCollections() {
-  const sel = $("#up-col");
-  sel.innerHTML = (me.collections || []).map((c) => `<option value="${esc(c.key)}">${esc(c.title)}</option>`).join("") + `<option value="__new">New collection…</option>`;
+  const all = $("#up-all-col"); all.innerHTML = colOptions(all.value || (me.collections[0] || {}).key);
+  items.forEach((it) => { const sel = it.el.querySelector(".f-col"); const v = sel.value; sel.innerHTML = colOptions(v); });
 }
-$("#up-col").addEventListener("change", () => { $("#up-newcol-wrap").hidden = $("#up-col").value !== "__new"; });
+$("#up-all-col").addEventListener("change", () => { $("#up-all-newcol-wrap").hidden = $("#up-all-col").value !== "__new"; });
 
-let picked = null; // {file, bitmap, w, h}
-async function pick(file) {
-  $("#up-err").textContent = ""; $("#up-ok").textContent = "";
-  if (!file) return;
-  if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { $("#up-err").textContent = "Please choose a JPG, PNG or WebP file."; return; }
-  try {
-    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-    picked = { file, bitmap, w: bitmap.width, h: bitmap.height };
-    const pv = $("#up-preview"); pv.src = URL.createObjectURL(file); pv.hidden = false;
-    $("#up-drop-text").textContent = file.name;
-    $("#up-size").textContent = `${bitmap.width} × ${bitmap.height} pixels · largest print ${largest(bitmap.width, bitmap.height)}`;
-    if (!$("#up-year").value) $("#up-year").value = new Date(file.lastModified || Date.now()).getFullYear();
-    if (!$("#up-title").value) $("#up-title").value = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
-  } catch {
-    $("#up-err").textContent = "This file could not be opened. Try exporting it as a JPG.";
-  }
+const items = []; // {k, file, w, h, url, el, state, photo}
+let seq = 0, busy = false;
+const titleFrom = (name) => name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+
+function updateCount() {
+  const ready = items.filter((i) => i.state !== "done").length, done = items.length - ready;
+  $("#up-actions").hidden = !items.length;
+  $("#up-all").hidden = !items.length;
+  $("#up-btn").textContent = ready === 1 ? "Upload and publish 1 photo" : `Upload and publish ${ready} photos`;
+  $("#up-btn").disabled = busy || !ready;
+  $("#up-count").textContent = done ? `${done} published` : "";
+  $("#up-drop-text").textContent = items.length ? "Add more photos" : "Choose photos or drop them here";
 }
-$("#up-file").addEventListener("change", (e) => pick(e.target.files[0]));
+function setStatus(it, text, cls = "") { const p = it.el.querySelector(".up-status"); p.textContent = text; p.className = "up-status " + cls; }
+
+async function addFiles(fileList) {
+  $("#up-err").textContent = ""; $("#up-ok").textContent = "";
+  const files = [...fileList];
+  const bad = files.filter((f) => !/^image\/(jpeg|png|webp)$/.test(f.type));
+  if (bad.length) $("#up-err").textContent = `Skipped ${bad.length} file${bad.length > 1 ? "s" : ""} that ${bad.length > 1 ? "aren't" : "isn't a"} JPG, PNG or WebP: ${bad.slice(0, 5).map((f) => f.name).join(", ")}${bad.length > 5 ? "…" : ""}`;
+  for (const file of files.filter((f) => !bad.includes(f))) {
+    if (items.some((i) => i.file.name === file.name && i.file.size === file.size)) continue;
+    let size;
+    try { size = await imageSize(file); } catch { $("#up-err").textContent = `${file.name} could not be opened. Try exporting it as a JPG.`; continue; }
+    const k = ++seq, url = URL.createObjectURL(file);
+    const el = document.createElement("div");
+    el.className = "up-item"; el.dataset.k = k;
+    const allCol = $("#up-all-col").value || (me.collections[0] || {}).key;
+    el.innerHTML = `<img src="${url}" alt="">
+      <div class="up-item-body">
+        <div class="up-item-head"><b>${esc(file.name)}</b><small>${size.w} × ${size.h} px · largest print ${largest(size.w, size.h)}</small><button type="button" class="up-remove" aria-label="Remove ${esc(file.name)}">×</button></div>
+        <div class="fields compact">
+          <div><label for="t-${k}">Title</label><input id="t-${k}" class="f-title" maxlength="80" value="${esc(titleFrom(file.name))}"></div>
+          <div><label for="p-${k}">Place</label><input id="p-${k}" class="f-place" maxlength="80" value="${esc($("#up-all-place").value.trim())}"></div>
+          <div><label for="c-${k}">Collection</label><select id="c-${k}" class="f-col">${colOptions(allCol)}</select></div>
+          <div class="f-newcol-wrap"${allCol === "__new" ? "" : " hidden"}><label for="n-${k}">New collection name</label><input id="n-${k}" class="f-newcol" maxlength="40" value="${esc($("#up-all-newcol").value.trim())}"></div>
+          <div><label for="y-${k}">Year</label><input id="y-${k}" class="f-year" inputmode="numeric" maxlength="4" value="${esc($("#up-all-year").value.trim() || new Date(file.lastModified || Date.now()).getFullYear())}"></div>
+        </div>
+        <p class="up-status"></p>
+      </div>`;
+    $("#up-items").appendChild(el);
+    items.push({ k, file, w: size.w, h: size.h, url, el, state: "ready" });
+  }
+  updateCount();
+}
+$("#up-files").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
 const drop = $("#up-form .drop");
 ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
 ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
-drop.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) pick(f); });
+drop.addEventListener("drop", (e) => { if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
+
+$("#up-items").addEventListener("change", (e) => {
+  if (e.target.classList.contains("f-col")) e.target.closest(".up-item").querySelector(".f-newcol-wrap").hidden = e.target.value !== "__new";
+});
+$("#up-items").addEventListener("input", (e) => e.target.classList.remove("invalid"));
+$("#up-items").addEventListener("click", (e) => {
+  const b = e.target.closest(".up-remove"); if (!b || busy) return;
+  const el = b.closest(".up-item"), idx = items.findIndex((i) => i.el === el);
+  if (idx >= 0) { URL.revokeObjectURL(items[idx].url); items.splice(idx, 1); }
+  el.remove(); updateCount();
+});
+$("#up-apply").addEventListener("click", () => {
+  const place = $("#up-all-place").value.trim(), col = $("#up-all-col").value, newcol = $("#up-all-newcol").value.trim(), year = $("#up-all-year").value.trim();
+  for (const it of items) {
+    if (it.state === "done") continue;
+    const q = (c) => it.el.querySelector(c);
+    if (place) q(".f-place").value = place;
+    q(".f-col").value = col; q(".f-newcol-wrap").hidden = col !== "__new";
+    if (col === "__new") q(".f-newcol").value = newcol;
+    if (year) q(".f-year").value = year;
+    it.el.querySelectorAll(".invalid").forEach((x) => x.classList.remove("invalid"));
+  }
+});
+$("#up-clear").addEventListener("click", () => {
+  for (const it of items.filter((i) => i.state === "done")) { URL.revokeObjectURL(it.url); it.el.remove(); items.splice(items.indexOf(it), 1); }
+  $("#up-ok").textContent = ""; updateCount();
+});
+window.addEventListener("beforeunload", (e) => { if (busy) { e.preventDefault(); e.returnValue = ""; } });
 
 function toBlob(canvas, type, q) { return new Promise((res) => canvas.toBlob(res, type, q)); }
 async function webCopy(bitmap, maxL) {
@@ -102,44 +162,98 @@ async function webCopy(bitmap, maxL) {
   return { blob, ext, w, h, wm: [m / w * 100, m / h * 100, tw / w * 100, th / h * 100] };
 }
 
+function readFields(it) {
+  const q = (c) => it.el.querySelector(c);
+  const f = { title: q(".f-title").value.trim(), place: q(".f-place").value.trim(), col: q(".f-col").value, newcol: q(".f-newcol").value.trim(), year: q(".f-year").value.trim() };
+  const bad = [];
+  if (!f.title) bad.push(".f-title");
+  if (!f.place) bad.push(".f-place");
+  if (f.col === "__new" && !f.newcol) bad.push(".f-newcol");
+  if (f.year && !/^\d{4}$/.test(f.year)) bad.push(".f-year");
+  bad.forEach((c) => q(c).classList.add("invalid"));
+  return bad.length ? null : f;
+}
+
+async function processOne(it, f, onPct) {
+  const bitmap = await createImageBitmap(it.file, { imageOrientation: "from-image" });
+  let big, small;
+  try { big = await webCopy(bitmap, 2000); small = await webCopy(bitmap, 800); }
+  finally { bitmap.close && bitmap.close(); }
+  const base = `${slug(f.title)}-${Date.now().toString(36)}`;
+  const ext = (it.file.name.match(/\.(jpe?g|png|webp)$/i) || [, "jpg"])[1].toLowerCase();
+  const orig = await upload(`originals/${base}.${ext}`, it.file, {
+    access: "public", handleUploadUrl: UPLOAD_URL, multipart: it.file.size > 100e6,
+    onUploadProgress: ({ percentage }) => onPct(percentage),
+  });
+  const [l, s] = await Promise.all([
+    upload(`photos/${base}-l.${big.ext}`, big.blob, { access: "public", handleUploadUrl: UPLOAD_URL }),
+    upload(`photos/${base}-s.${small.ext}`, small.blob, { access: "public", handleUploadUrl: UPLOAD_URL }),
+  ]);
+  return {
+    title: f.title, place: f.place, year: f.year,
+    collection: f.col === "__new" ? null : f.col, newCollection: f.col === "__new" ? f.newcol : null,
+    original: { url: orig.url, w: it.w, h: it.h },
+    l: { url: l.url, w: big.w, h: big.h }, s: { url: s.url, w: small.w, h: small.h }, wm: big.wm,
+  };
+}
+
 $("#up-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (busy) return;
   $("#up-err").textContent = ""; $("#up-ok").textContent = "";
-  if (!picked) { $("#up-err").textContent = "Choose a photo first."; return; }
-  const title = $("#up-title").value.trim(), place = $("#up-place").value.trim();
-  const isNew = $("#up-col").value === "__new";
-  const btn = $("#up-btn"); btn.disabled = true;
+  const todo = items.filter((i) => i.state !== "done");
+  if (!todo.length) { $("#up-err").textContent = "Choose photos first."; return; }
+  const fields = new Map();
+  for (const it of todo) { const f = readFields(it); if (f) fields.set(it, f); }
+  if (fields.size !== todo.length) { $("#up-err").textContent = "Some photos are missing a title, place or collection name (marked in red)."; const first = $(".up-item .invalid"); if (first) first.focus(); return; }
+
+  busy = true; updateCount();
   const prog = $("#up-prog");
-  try {
-    setProg(prog, 5, "Making web copies with the EP logo…");
-    const big = await webCopy(picked.bitmap, 2000), small = await webCopy(picked.bitmap, 800);
-    const base = `${slug(title)}-${Date.now().toString(36)}`;
-    const ext = (picked.file.name.match(/\.(jpe?g|png|webp)$/i) || [, "jpg"])[1].toLowerCase();
-    setProg(prog, 12, "Uploading the full-size original…");
-    const orig = await upload(`originals/${base}.${ext}`, picked.file, {
-      access: "public", handleUploadUrl: UPLOAD_URL, multipart: picked.file.size > 100e6,
-      onUploadProgress: ({ percentage }) => setProg(prog, 12 + percentage * 0.7, `Uploading the full-size original… ${Math.round(percentage)}%`),
-    });
-    setProg(prog, 85, "Uploading web copies…");
-    const [l, s] = await Promise.all([
-      upload(`photos/${base}-l.${big.ext}`, big.blob, { access: "public", handleUploadUrl: UPLOAD_URL }),
-      upload(`photos/${base}-s.${small.ext}`, small.blob, { access: "public", handleUploadUrl: UPLOAD_URL }),
-    ]);
-    setProg(prog, 95, "Publishing…");
-    const res = await api("photo-add", {
-      title, place, year: $("#up-year").value.trim(),
-      collection: isNew ? null : $("#up-col").value, newCollection: isNew ? $("#up-newcol").value.trim() : null,
-      original: { url: orig.url, w: picked.w, h: picked.h },
-      l: { url: l.url, w: big.w, h: big.h }, s: { url: s.url, w: small.w, h: small.h }, wm: big.wm,
-    });
-    setProg(prog, 100, "Done");
-    $("#up-ok").innerHTML = `Published “${esc(res.photo.title)}”. It appears on the site within a minute. <a href="/#shop">View the shop</a>`;
-    e.target.reset(); picked = null; $("#up-preview").hidden = true; $("#up-drop-text").textContent = "Choose a photo or drop it here"; $("#up-size").textContent = "";
-    $("#up-newcol-wrap").hidden = true;
-    me = await api("me"); fillCollections();
-  } catch (err) {
-    $("#up-err").textContent = err.message || "The upload failed. Please try again.";
-  } finally { btn.disabled = false; setTimeout(() => (prog.hidden = true), 1500); }
+  let n = 0, published = 0, failed = 0;
+  const pending = []; // [{it, payload}]
+  async function save() {
+    if (!pending.length) return;
+    const batch = pending.splice(0);
+    try {
+      const r = await api("photos-add", { photos: batch.map((b) => b.payload) });
+      r.results.forEach((res, i) => {
+        const it = batch[i].it;
+        if (res.ok) { it.state = "done"; it.photo = res.photo; published++; setStatus(it, "✓ Published", "ok"); it.el.classList.add("done"); it.el.querySelectorAll("input,select,.up-remove").forEach((x) => (x.disabled = true)); }
+        else { it.state = "error"; failed++; setStatus(it, "✗ " + res.error, "err"); }
+      });
+    } catch (err) {
+      batch.forEach(({ it }) => { it.state = "error"; failed++; setStatus(it, "✗ Not saved: " + err.message, "err"); });
+    }
+  }
+  for (const it of todo) {
+    n++;
+    const f = fields.get(it);
+    it.state = "uploading";
+    it.el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const base = ((n - 1) / todo.length) * 100;
+    setProg(prog, base + 1, `Photo ${n} of ${todo.length}: making web copies…`);
+    setStatus(it, "Making web copies with the EP logo…");
+    try {
+      const payload = await processOne(it, f, (pct) => {
+        setStatus(it, `Uploading… ${Math.round(pct)}%`);
+        setProg(prog, base + (pct / 100) * (90 / todo.length), `Photo ${n} of ${todo.length}: uploading ${Math.round(pct)}%`);
+      });
+      setStatus(it, "Uploaded, publishing…");
+      pending.push({ it, payload });
+      if (pending.length >= 5) await save();
+    } catch (err) {
+      it.state = "error"; failed++;
+      setStatus(it, "✗ " + (err.message || "Upload failed"), "err");
+    }
+  }
+  setProg(prog, 97, "Publishing…");
+  await save();
+  setProg(prog, 100, `Done: ${published} published${failed ? `, ${failed} need attention` : ""}.`);
+  busy = false; updateCount();
+  if (published) $("#up-ok").innerHTML = `Published ${published} photo${published > 1 ? "s" : ""}. ${published > 1 ? "They appear" : "It appears"} on the site within a minute. <a href="/#shop">View the shop</a>`;
+  if (failed) $("#up-err").textContent = `${failed} photo${failed > 1 ? "s" : ""} did not upload. Fix anything marked in red and press Upload again; published photos won't be sent twice.`;
+  try { me = await api("me"); fillCollections(); } catch {}
+  setTimeout(() => (prog.hidden = true), 2500);
 });
 
 /* ---------- My uploads ---------- */
