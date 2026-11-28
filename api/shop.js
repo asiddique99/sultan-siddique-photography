@@ -24,11 +24,12 @@ export async function GET(request) {
     }
   }
   const k = keysStatus();
-  let cat = { photos: [], printFiles: {} };
+  let cat = { photos: [], printFiles: {}, hiddenSeed: [] };
   try {
     cat = await readCatalog();
   } catch {}
-  const printable = seedPhotos().filter((p) => cat.printFiles[p.id]).map((p) => p.id);
+  const hidden = cat.hiddenSeed || [];
+  const printable = seedPhotos().filter((p) => cat.printFiles[p.id] && !hidden.includes(p.id)).map((p) => p.id);
   const uploads = publicUploads(cat);
   for (const u of uploads) printable.push(u.id);
   return json(
@@ -39,6 +40,7 @@ export async function GET(request) {
       printable,
       printSizes: Object.fromEntries(seedPhotos().filter((p) => cat.printFiles[p.id]).map((p) => [p.id, [cat.printFiles[p.id].w, cat.printFiles[p.id].h]])),
       uploads,
+      hidden,
       collections: collections(),
     },
     200,

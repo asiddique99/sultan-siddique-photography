@@ -256,22 +256,114 @@ $("#up-form").addEventListener("submit", async (e) => {
   setTimeout(() => (prog.hidden = true), 2500);
 });
 
-/* ---------- My uploads ---------- */
+/* ---------- All photos: remove, put back, delete ---------- */
+let allPhotos = [];
+const selected = new Set();
+const colTitle = (key) => ((me.collections || []).find((c) => c.key === key) || {}).title || key;
+
 async function loadPhotos() {
-  const box = $("#photos-list"); box.textContent = "Loading…";
+  const box = $("#photos-list");
+  if (!allPhotos.length) box.innerHTML = `<p class="hint">Loading…</p>`;
   try {
-    const { uploads } = await api("photos");
-    if (!uploads.length) { box.innerHTML = `<p class="hint">No uploads yet. Photos you add on the Upload tab appear here.</p>`; return; }
-    box.innerHTML = uploads.map((p) => `<div class="row-item${p.hidden ? " is-hidden" : ""}"><img src="${esc(p.s.url)}" alt=""><div><b>${esc(p.title)}</b><small>${esc(p.place)} · ${esc(p.collectionTitle || p.collection)} · ${esc(p.year)}</small><small>Largest print ${largest(p.original.w, p.original.h)}</small></div><button class="cta small" data-id="${esc(p.id)}" data-hidden="${p.hidden ? 1 : 0}">${p.hidden ? "Show on site" : "Hide from site"}</button></div>`).join("");
+    const { uploads, seed } = await api("photos");
+    allPhotos = [
+      ...uploads.map((u) => ({ id: u.id, title: u.title, place: u.place, year: u.year, colKey: u.collection, col: u.collectionTitle || colTitle(u.collection), thumb: u.s.url, uploaded: true, hidden: !!u.hidden, print: largest(u.original.w, u.original.h) })),
+      ...seed.map((p) => ({ id: p.id, title: p.title, place: p.place, year: p.year, colKey: p.collection, col: colTitle(p.collection), thumb: "/" + p.thumb, uploaded: false, hidden: !!p.hidden, print: p.printFile ? largest(p.printFile.w, p.printFile.h) : null })),
+    ];
+    const known = new Set(allPhotos.map((p) => p.id));
+    [...selected].forEach((id) => { if (!known.has(id)) selected.delete(id); });
+    const cols = [...new Map(allPhotos.map((p) => [p.colKey, p.col])).entries()];
+    const cs = $("#ph-col"), keep = cs.value;
+    cs.innerHTML = `<option value="">All collections</option>` + cols.map(([k, t]) => `<option value="${esc(k)}">${esc(t)}</option>`).join("");
+    cs.value = cols.some(([k]) => k === keep) ? keep : "";
+    renderPhotos();
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
-$("#photos-list").addEventListener("click", async (e) => {
-  const b = e.target.closest("button[data-id]"); if (!b) return;
-  b.disabled = true;
-  try { await api("photo-update", { id: b.dataset.id, hidden: b.dataset.hidden !== "1" }); await loadPhotos(); }
-  catch (err) { alertErr(err); b.disabled = false; }
+function shownPhotos() {
+  const q = $("#ph-search").value.trim().toLowerCase(), col = $("#ph-col").value, show = $("#ph-show").value;
+  return allPhotos.filter((p) =>
+    (!q || (p.title + " " + p.place).toLowerCase().includes(q)) &&
+    (!col || p.colKey === col) &&
+    (show === "all" || (show === "on" && !p.hidden) || (show === "off" && p.hidden) || (show === "up" && p.uploaded)));
+}
+function renderPhotos() {
+  const list = shownPhotos();
+  const on = allPhotos.filter((p) => !p.hidden).length;
+  $("#photos-list").innerHTML = list.length ? list.map((p) => `
+    <div class="ph-card${p.hidden ? " is-hidden" : ""}${selected.has(p.id) ? " sel" : ""}" data-id="${esc(p.id)}">
+      <label class="ph-pick"><input type="checkbox" ${selected.has(p.id) ? "checked" : ""} aria-label="Select ${esc(p.title)}"><img src="${esc(p.thumb)}" alt="" loading="lazy"></label>
+      <div class="ph-info">
+        <b>${esc(p.title)}</b>
+        <small>${esc(p.col)} · ${esc(p.place)} · ${esc(p.year)}</small>
+        <small><span class="badge ${p.hidden ? "off" : "on"}">${p.hidden ? "Removed" : "On site"}</span> ${p.uploaded ? "Uploaded here" : "Original set"}${p.print ? ` · prints up to ${esc(p.print)}` : ""}</small>
+      </div>
+      <div class="ph-acts">
+        <button type="button" class="cta small" data-one="${p.hidden ? "show" : "hide"}">${p.hidden ? "Put back" : "Remove"}</button>
+        ${p.uploaded ? `<button type="button" class="cta small danger" data-one="delete">Delete</button>` : ""}
+      </div>
+    </div>`).join("") : `<p class="hint">No photos match.</p>`;
+  $("#ph-all").checked = list.length > 0 && list.every((p) => selected.has(p.id));
+  updateBulk(on);
+}
+function updateBulk(onCount) {
+  const sel = allPhotos.filter((p) => selected.has(p.id));
+  $("#ph-selcount").textContent = `${sel.length} selected · ${onCount ?? allPhotos.filter((p) => !p.hidden).length} of ${allPhotos.length} on site`;
+  document.querySelector('[data-bulk="hide"]').disabled = !sel.some((p) => !p.hidden);
+  document.querySelector('[data-bulk="show"]').disabled = !sel.some((p) => p.hidden);
+  document.querySelector('[data-bulk="delete"]').disabled = !sel.some((p) => p.uploaded);
+}
+["input", "change"].forEach((ev) => ["#ph-search", "#ph-col", "#ph-show"].forEach((id) => $(id).addEventListener(ev, renderPhotos)));
+$("#ph-all").addEventListener("change", (e) => {
+  shownPhotos().forEach((p) => (e.target.checked ? selected.add(p.id) : selected.delete(p.id)));
+  renderPhotos();
 });
-function alertErr(err) { const p = document.createElement("p"); p.className = "err"; p.textContent = err.message; $("#photos-list").prepend(p); }
+$("#photos-list").addEventListener("change", (e) => {
+  if (e.target.type !== "checkbox") return;
+  const id = e.target.closest(".ph-card").dataset.id;
+  e.target.checked ? selected.add(id) : selected.delete(id);
+  e.target.closest(".ph-card").classList.toggle("sel", e.target.checked);
+  $("#ph-all").checked = shownPhotos().every((p) => selected.has(p.id));
+  updateBulk();
+});
+$("#photos-list").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-one]"); if (!b) return;
+  askOrRun([b.closest(".ph-card").dataset.id], b.dataset.one);
+});
+document.querySelectorAll("[data-bulk]").forEach((b) => b.addEventListener("click", () => {
+  const mode = b.dataset.bulk;
+  const ids = allPhotos.filter((p) => selected.has(p.id) && (mode === "hide" ? !p.hidden : mode === "show" ? p.hidden : p.uploaded)).map((p) => p.id);
+  askOrRun(ids, mode);
+}));
+
+let pendingDelete = null;
+function askOrRun(ids, mode) {
+  $("#ph-msg").textContent = ""; $("#ph-err").textContent = "";
+  if (!ids.length) return;
+  if (mode !== "delete") return runRemove(ids, mode);
+  const skippedSeed = allPhotos.filter((p) => selected.has(p.id) && !p.uploaded).length;
+  pendingDelete = ids;
+  const what = ids.length === 1 ? `“${allPhotos.find((p) => p.id === ids[0]).title}”` : `${ids.length} photos`;
+  $("#ph-confirm-text").textContent = `Delete ${what} forever? ${ids.length > 1 ? "Their" : "Its"} files, including the full-size original used for prints, will be deleted. This can't be undone.` +
+    (skippedSeed ? ` ${skippedSeed} selected photo${skippedSeed > 1 ? "s are" : " is"} from the original set and will stay; those can only be removed from the site.` : "");
+  $("#ph-confirm").hidden = false;
+  $("#ph-no").focus();
+}
+$("#ph-no").addEventListener("click", () => { pendingDelete = null; $("#ph-confirm").hidden = true; });
+$("#ph-yes").addEventListener("click", () => { const ids = pendingDelete; pendingDelete = null; $("#ph-confirm").hidden = true; if (ids) runRemove(ids, "delete"); });
+
+async function runRemove(ids, mode) {
+  const btns = document.querySelectorAll("[data-bulk], [data-one], #ph-yes");
+  btns.forEach((b) => (b.disabled = true));
+  try {
+    const r = await api("photos-remove", { ids, mode });
+    const n = mode === "delete" ? r.deleted : r.changed;
+    const word = { hide: "removed from the site", show: "put back on the site", delete: "deleted forever" }[mode];
+    $("#ph-msg").textContent = `${n} photo${n === 1 ? "" : "s"} ${word}.${mode !== "delete" ? " The site updates within a minute." : ""}${r.skipped ? ` ${r.skipped} from the original set were skipped (they can be removed, not deleted).` : ""}`;
+    if (mode === "delete") ids.forEach((id) => selected.delete(id));
+  } catch (err) { $("#ph-err").textContent = err.message; }
+  $("#ph-yes").disabled = false;
+  await loadPhotos();
+}
 
 /* ---------- Print files for existing photos ---------- */
 let seed = [];

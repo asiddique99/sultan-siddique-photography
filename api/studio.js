@@ -1,5 +1,6 @@
 // Private studio endpoint for Sultan. Every action except sign-in requires the studio cookie.
 import { handleUpload } from "@vercel/blob/client";
+import { del } from "@vercel/blob";
 import { json, readJson } from "./_lib/http.js";
 import { passwordMatches, sessionCookie, clearCookie, isAdmin } from "./_lib/auth.js";
 import { readCatalog, writeCatalog, seedPhotos, collections, blobReady } from "./_lib/catalog.js";
@@ -81,7 +82,8 @@ export async function GET(request) {
   if (!admin) return json({ error: "Please sign in" }, 401);
   if (action === "photos") {
     const cat = await readCatalog({ fresh: true });
-    const seed = seedPhotos().map((p) => ({ id: p.id, stem: p.stem, title: p.title, thumb: p.s, collection: p.collection, origW: p.origW, origH: p.origH, printFile: cat.printFiles[p.id] || null }));
+    const hid = cat.hiddenSeed || [];
+    const seed = seedPhotos().map((p) => ({ id: p.id, stem: p.stem, title: p.title, place: p.place, year: p.year, thumb: p.s, collection: p.collection, origW: p.origW, origH: p.origH, printFile: cat.printFiles[p.id] || null, hidden: hid.includes(p.id) }));
     return json({ uploads: cat.photos, seed });
   }
   if (action === "orders") {
@@ -168,6 +170,41 @@ export async function POST(request) {
     if (b.place) p.place = clean(b.place, 80);
     await writeCatalog(cat);
     return json({ ok: true, photo: p });
+  }
+
+  if (action === "photos-remove") {
+    // mode: "hide" (remove from site), "show" (put back), "delete" (uploaded photos only: files are deleted for good)
+    const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(String))].slice(0, 500) : [];
+    const mode = b.mode;
+    if (!ids.length || !["hide", "show", "delete"].includes(mode)) return json({ error: "Choose photos and an action." }, 400);
+    const cat = await readCatalog({ fresh: true });
+    cat.hiddenSeed = cat.hiddenSeed || [];
+    const seedIds = new Set(seedPhotos().map((p) => p.id));
+    const out = { changed: 0, deleted: 0, skipped: 0, notFound: 0 };
+    const toDelete = [];
+    for (const id of ids) {
+      const up = cat.photos.find((p) => p.id === id);
+      if (up) {
+        if (mode === "delete") {
+          toDelete.push(up.original && up.original.url, up.l && up.l.url, up.s && up.s.url);
+          cat.photos = cat.photos.filter((p) => p.id !== id);
+          out.deleted++;
+        } else {
+          up.hidden = mode === "hide";
+          out.changed++;
+        }
+      } else if (seedIds.has(id)) {
+        if (mode === "delete") { out.skipped++; continue; } // original set lives in the site code: it can be hidden, not deleted
+        const has = cat.hiddenSeed.includes(id);
+        if (mode === "hide" && !has) cat.hiddenSeed.push(id);
+        if (mode === "show" && has) cat.hiddenSeed = cat.hiddenSeed.filter((x) => x !== id);
+        out.changed++;
+      } else out.notFound++;
+    }
+    await writeCatalog(cat);
+    const urls = toDelete.filter((u) => u && blobUrl(u));
+    if (urls.length) { try { await del(urls); } catch { /* catalog already updated; leftover files only use storage */ } }
+    return json({ ok: true, ...out });
   }
 
   if (action === "printfile") {

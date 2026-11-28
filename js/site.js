@@ -32,7 +32,7 @@
     if (cap) cap.textContent = slides[cur].dataset.cap || "";
   }
   function start() { if (reduce || slides.length < 2) return; clearInterval(timer); timer = setInterval(function () { show(cur + 1); }, 6500); }
-  dots.forEach(function (d, i) { d.addEventListener("click", function () { show(i); start(); }); });
+  dots.forEach(function (d) { d.addEventListener("click", function () { show(dots.indexOf(d)); start(); }); });
   function placeHero() {
     slides.forEach(function (f) {
       var a = f.querySelector(".wm-link"), b = wm(f); if (!a || b.length < 4) return;
@@ -78,6 +78,24 @@
   }
 
   function applyShop() {
+    // Photos Sultan removed from the site in the studio
+    var hidden = shop.hidden || [];
+    if (hidden.length) {
+      document.querySelectorAll(".grid figure").forEach(function (f) { if (hidden.indexOf(f.dataset.id) >= 0) f.remove(); });
+      var removed = false;
+      for (var i = slides.length - 1; i >= 0; i--) {
+        if (slides.length > 1 && hidden.indexOf(slides[i].dataset.id) >= 0) {
+          slides[i].remove(); slides.splice(i, 1);
+          if (dots[i]) { dots[i].remove(); dots.splice(i, 1); }
+          removed = true;
+        }
+      }
+      if (removed) {
+        slides.forEach(function (sl) { sl.classList.remove("on"); });
+        dots.forEach(function (d) { d.setAttribute("aria-current", "false"); });
+        cur = 0; show(0); placeHero();
+      }
+    }
     // New photos from the studio page
     var shopGrid = document.getElementById("shop-grid");
     var colGrid = document.querySelector(".grid[data-collection]");
@@ -92,6 +110,13 @@
     });
     var note = document.querySelector(".shop-note");
     if (note && !shop.enabled) note.textContent = "Online ordering opens soon. Until then, open any photo and choose Inquire about a print to order by email.";
+    // Keep photo counts right after removals and uploads
+    var colCount = document.querySelector(".col-count");
+    if (colCount && colGrid) colCount.textContent = colGrid.querySelectorAll("figure").length;
+    if (shopGrid) document.querySelectorAll(".tile[data-col]").forEach(function (t) {
+      var n = shopGrid.querySelectorAll('figure[data-col="' + t.dataset.col + '"]').length;
+      var c = t.querySelector(".count"); if (c) c.textContent = String(n).padStart(2, "0") + " photographs · " + t.dataset.years;
+    });
     // "Prints from $…" on photos that can be ordered
     if (shop.enabled) {
       var from = money(fromPrice());

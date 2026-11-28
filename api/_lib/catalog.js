@@ -3,7 +3,7 @@
 import { put, get } from "@vercel/blob";
 import seed from "./seed.js";
 
-const EMPTY = { photos: [], printFiles: {}, updatedAt: null };
+const EMPTY = { photos: [], printFiles: {}, hiddenSeed: [], updatedAt: null };
 
 export function blobReady() {
   return !!process.env.BLOB_READ_WRITE_TOKEN;
@@ -20,11 +20,11 @@ async function readText(pathname, fresh) {
 // fresh=true reads straight from storage (use before changing the catalog);
 // otherwise the CDN copy (up to a minute old) is fine.
 export async function readCatalog({ fresh = false } = {}) {
-  if (!blobReady()) return { ...EMPTY };
+  if (!blobReady()) return { ...EMPTY, hiddenSeed: [] };
   const text = await readText(CATALOG, fresh);
-  if (!text) return { ...EMPTY };
+  if (!text) return { ...EMPTY, hiddenSeed: [] };
   const cat = JSON.parse(text);
-  return { photos: cat.photos || [], printFiles: cat.printFiles || {}, updatedAt: cat.updatedAt || null };
+  return { photos: cat.photos || [], printFiles: cat.printFiles || {}, hiddenSeed: cat.hiddenSeed || [], updatedAt: cat.updatedAt || null };
 }
 
 export async function writeCatalog(cat) {
@@ -52,6 +52,7 @@ export function collections() {
 // Everything the server needs to sell one photo: its print file and pixel size.
 export function findPrintable(cat, id) {
   const s = seed.photos.find((p) => p.id === id);
+  if (s && (cat.hiddenSeed || []).includes(id)) return null; // removed from the site by Sultan
   if (s) {
     const pf = cat.printFiles[id];
     return {
