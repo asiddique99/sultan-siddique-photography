@@ -1,0 +1,210 @@
+// Private studio endpoint for Sultan. Every action except sign-in requires the studio cookie.
+import { handleUpload } from "@vercel/blob/client";
+import { json, readJson } from "./_lib/http.js";
+import { passwordMatches, sessionCookie, clearCookie, isAdmin } from "./_lib/auth.js";
+import { readCatalog, writeCatalog, seedPhotos, collections, blobReady } from "./_lib/catalog.js";
+import { keysStatus, PRODUCTS, SIZES, skuFor, priceFor } from "./_lib/shop.js";
+import { prodigi } from "./_lib/prodigi.js";
+import { stripe } from "./_lib/stripe.js";
+import { listRecords, placeOrderForSession } from "./_lib/orders.js";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const BLOB_HOST = /\.public\.blob\.vercel-storage\.com$/;
+
+function blobUrl(u) {
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" && BLOB_HOST.test(x.hostname);
+  } catch {
+    return false;
+  }
+}
+function dims(o) {
+  return o && blobUrl(o.url) && Number.isFinite(o.w) && Number.isFinite(o.h) && o.w > 0 && o.h > 0;
+}
+function slugify(s) {
+  return String(s).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "photo";
+}
+function clean(s, n) {
+  return String(s || "").replace(/\s+/g, " ").trim().slice(0, n);
+}
+
+function allCollections(cat) {
+  const base = collections().map((c) => ({ ...c }));
+  for (const p of cat.photos) {
+    if (!base.some((c) => c.key === p.collection)) base.push({ key: p.collection, title: p.collectionTitle || p.collection });
+  }
+  return base;
+}
+
+export async function GET(request) {
+  const action = new URL(request.url).searchParams.get("action");
+  const admin = isAdmin(request);
+  if (action === "me") {
+    if (!admin) return json({ signedIn: false, passwordSet: !!process.env.ADMIN_PASSWORD });
+    let cat = { photos: [], printFiles: {} };
+    try { cat = await readCatalog(); } catch {}
+    return json({ signedIn: true, status: keysStatus(), collections: allCollections(cat) });
+  }
+  if (!admin) return json({ error: "Please sign in" }, 401);
+  if (action === "photos") {
+    const cat = await readCatalog();
+    const seed = seedPhotos().map((p) => ({ id: p.id, stem: p.stem, title: p.title, thumb: p.s, collection: p.collection, origW: p.origW, origH: p.origH, printFile: cat.printFiles[p.id] || null }));
+    return json({ uploads: cat.photos, seed });
+  }
+  if (action === "orders") {
+    if (!blobReady()) return json({ orders: [] });
+    return json({ orders: await listRecords(100) });
+  }
+  return json({ error: "Unknown action" }, 400);
+}
+
+export async function POST(request) {
+  const action = new URL(request.url).searchParams.get("action");
+
+  if (action === "login") {
+    if (!process.env.ADMIN_PASSWORD) return json({ error: "The studio password has not been set in Vercel yet." }, 503);
+    const b = await readJson(request);
+    if (b && passwordMatches(b.password)) return json({ ok: true }, 200, { "set-cookie": sessionCookie() });
+    await sleep(900);
+    return json({ error: "That password is not right." }, 401);
+  }
+  if (action === "logout") return json({ ok: true }, 200, { "set-cookie": clearCookie() });
+
+  if (!isAdmin(request)) return json({ error: "Please sign in" }, 401);
+  if (!blobReady() && action !== "check-products") return json({ error: "Photo storage is not connected yet." }, 503);
+
+  if (action === "upload") {
+    const body = await readJson(request);
+    try {
+      const result = await handleUpload({
+        body,
+        request,
+        onBeforeGenerateToken: async (pathname) => {
+          if (!isAdmin(request)) throw new Error("Please sign in");
+          if (!/^(originals|photos)\/[A-Za-z0-9._-]+$/.test(pathname)) throw new Error("Bad file name");
+          return {
+            allowedContentTypes: ["image/jpeg", "image/png", "image/webp"],
+            maximumSizeInBytes: 150 * 1024 * 1024,
+            addRandomSuffix: true,
+          };
+        },
+      });
+      return json(result);
+    } catch (e) {
+      return json({ error: e.message || "Upload refused" }, 400);
+    }
+  }
+
+  const b = (await readJson(request)) || {};
+
+  if (action === "photo-add") {
+    if (!dims(b.l) || !dims(b.s) || !dims(b.original)) return json({ error: "The upload did not finish. Please try again." }, 400);
+    const title = clean(b.title, 80), place = clean(b.place, 80);
+    if (!title || !place) return json({ error: "Please add a title and a place." }, 400);
+    const cat = await readCatalog();
+    let key = clean(b.collection, 40), colTitle = null;
+    const known = allCollections(cat);
+    if (b.newCollection) {
+      colTitle = clean(b.newCollection, 40);
+      if (!colTitle) return json({ error: "Please name the new collection." }, 400);
+      key = slugify(colTitle);
+      const hit = known.find((c) => c.key === key);
+      if (hit) colTitle = hit.title;
+    } else {
+      const hit = known.find((c) => c.key === key);
+      if (!hit) return json({ error: "Please choose a collection." }, 400);
+      colTitle = hit.title;
+    }
+    const wm = Array.isArray(b.wm) && b.wm.length === 4 && b.wm.every(Number.isFinite) ? b.wm.map((v) => Math.round(v * 1000) / 1000) : null;
+    const photo = {
+      id: `${slugify(title)}-${Math.random().toString(36).slice(2, 6)}`,
+      title, place,
+      collection: key,
+      collectionTitle: colTitle,
+      year: /^\d{4}$/.test(String(b.year)) ? String(b.year) : String(new Date().getFullYear()),
+      l: b.l, s: b.s, original: b.original, wm,
+      createdAt: new Date().toISOString(),
+      hidden: false,
+    };
+    cat.photos.unshift(photo);
+    await writeCatalog(cat);
+    return json({ ok: true, photo });
+  }
+
+  if (action === "photo-update") {
+    const cat = await readCatalog();
+    const p = cat.photos.find((x) => x.id === b.id);
+    if (!p) return json({ error: "Photo not found" }, 404);
+    if (typeof b.hidden === "boolean") p.hidden = b.hidden;
+    if (b.title) p.title = clean(b.title, 80);
+    if (b.place) p.place = clean(b.place, 80);
+    await writeCatalog(cat);
+    return json({ ok: true, photo: p });
+  }
+
+  if (action === "printfile") {
+    const s = seedPhotos().find((p) => p.id === b.id);
+    if (!s) return json({ error: "Photo not found" }, 404);
+    if (!dims(b)) return json({ error: "The upload did not finish." }, 400);
+    const cat = await readCatalog();
+    cat.printFiles[s.id] = { url: b.url, w: b.w, h: b.h, name: clean(b.name, 120), at: new Date().toISOString() };
+    await writeCatalog(cat);
+    return json({ ok: true });
+  }
+
+  if (action === "printfiles") {
+    // Save several print files at once: [{id, url, w, h, name}]
+    if (!Array.isArray(b.files) || !b.files.length) return json({ error: "No files" }, 400);
+    const cat = await readCatalog();
+    let saved = 0;
+    for (const f of b.files.slice(0, 300)) {
+      const s = seedPhotos().find((p) => p.id === f.id);
+      if (s && dims(f)) {
+        cat.printFiles[s.id] = { url: f.url, w: f.w, h: f.h, name: clean(f.name, 120), at: new Date().toISOString() };
+        saved++;
+      }
+    }
+    await writeCatalog(cat);
+    return json({ ok: true, saved });
+  }
+
+  if (action === "check-products") {
+    if (!process.env.PRODIGI_API_KEY) return json({ error: "Add the Prodigi API key in Vercel first." }, 503);
+    const address = { line1: "1 Market Square", townOrCity: "Knoxville", stateOrCounty: "TN", postalOrZipCode: "37902", countryCode: "US" };
+    const jobs = [];
+    for (const [pid, p] of Object.entries(PRODUCTS)) {
+      for (const s of SIZES) {
+        const sku = skuFor(pid, s.code);
+        const item = { catalogueVariantId: sku, quantity: 1 };
+        if (p.colors) item.attributes = { color: p.colors[0].id };
+        jobs.push(
+          prodigi("POST", "/quotes/order", { items: [item], shippingAddress: address, currencyCode: "USD" })
+            .then((r) => {
+              const q = (r && r.data) || r || {};
+              const amt = (m) => (m && m.amount != null ? Number(m.amount) : null);
+              return { product: p.label, size: s.label, sku, ok: true, cost: amt(q.items), shipping: amt(q.shipping), tax: amt(q.tax), total: amt(q.total), price: priceFor(pid, s.code) / 100, shippingCharged: p.shipping / 100 };
+            })
+            .catch((e) => ({ product: p.label, size: s.label, sku, ok: false, error: e.message }))
+        );
+      }
+    }
+    return json({ results: await Promise.all(jobs) });
+  }
+
+  if (action === "sync-orders") {
+    if (!process.env.STRIPE_SECRET_KEY || !process.env.PRODIGI_API_KEY) return json({ error: "Add the Stripe and Prodigi keys first." }, 503);
+    const list = await stripe("GET", "/checkout/sessions", { limit: 30, status: "complete" });
+    let checked = 0, sent = 0, problems = 0;
+    for (const s of list.data || []) {
+      if (s.payment_status !== "paid" || !s.metadata || !s.metadata.photoId) continue;
+      checked++;
+      const { record } = await placeOrderForSession(s.id);
+      if (record && record.prodigiOrderId) sent++;
+      else problems++;
+    }
+    return json({ ok: true, checked, sent, problems });
+  }
+
+  return json({ error: "Unknown action" }, 400);
+}
