@@ -117,7 +117,7 @@ $("#up-form").addEventListener("submit", async (e) => {
     const ext = (picked.file.name.match(/\.(jpe?g|png|webp)$/i) || [, "jpg"])[1].toLowerCase();
     setProg(prog, 12, "Uploading the full-size original…");
     const orig = await upload(`originals/${base}.${ext}`, picked.file, {
-      access: "public", handleUploadUrl: UPLOAD_URL, multipart: picked.file.size > 8e6,
+      access: "public", handleUploadUrl: UPLOAD_URL, multipart: picked.file.size > 100e6,
       onUploadProgress: ({ percentage }) => setProg(prog, 12 + percentage * 0.7, `Uploading the full-size original… ${Math.round(percentage)}%`),
     });
     setProg(prog, 85, "Uploading web copies…");
@@ -213,7 +213,7 @@ $("#pf-files").addEventListener("change", async (e) => {
       try {
         const size = await imageSize(f);
         const ext = (f.name.match(/\.(jpe?g|png)$/i) || [, "jpg"])[1].toLowerCase();
-        const r = await upload(`originals/${p.stem.replace(/[^A-Za-z0-9._-]/g, "_")}.${ext}`, f, { access: "public", handleUploadUrl: UPLOAD_URL, multipart: f.size > 8e6 });
+        const r = await upload(`originals/${p.stem.replace(/[^A-Za-z0-9._-]/g, "_")}.${ext}`, f, { access: "public", handleUploadUrl: UPLOAD_URL, multipart: f.size > 100e6 });
         pending.push({ id: p.id, url: r.url, w: size.w, h: size.h, name: f.name });
         if (pending.length >= 10) await flush();
       } catch (err) { failed++; $("#pf-err").textContent = `Some files failed (${failed}). Last error: ${err.message}`; }

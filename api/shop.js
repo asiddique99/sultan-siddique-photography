@@ -42,7 +42,7 @@ export async function GET(request) {
       collections: collections(),
     },
     200,
-    { "cache-control": "public, max-age=0, s-maxage=20, stale-while-revalidate=60" }
+    { "cache-control": "public, max-age=0, s-maxage=60, stale-while-revalidate=300" }
   );
 }
 

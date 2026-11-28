@@ -43,12 +43,12 @@ export async function GET(request) {
   if (action === "me") {
     if (!admin) return json({ signedIn: false, passwordSet: !!process.env.ADMIN_PASSWORD });
     let cat = { photos: [], printFiles: {} };
-    try { cat = await readCatalog(); } catch {}
+    try { cat = await readCatalog({ fresh: true }); } catch {}
     return json({ signedIn: true, status: keysStatus(), collections: allCollections(cat) });
   }
   if (!admin) return json({ error: "Please sign in" }, 401);
   if (action === "photos") {
-    const cat = await readCatalog();
+    const cat = await readCatalog({ fresh: true });
     const seed = seedPhotos().map((p) => ({ id: p.id, stem: p.stem, title: p.title, thumb: p.s, collection: p.collection, origW: p.origW, origH: p.origH, printFile: cat.printFiles[p.id] || null }));
     return json({ uploads: cat.photos, seed });
   }
@@ -102,7 +102,7 @@ export async function POST(request) {
     if (!dims(b.l) || !dims(b.s) || !dims(b.original)) return json({ error: "The upload did not finish. Please try again." }, 400);
     const title = clean(b.title, 80), place = clean(b.place, 80);
     if (!title || !place) return json({ error: "Please add a title and a place." }, 400);
-    const cat = await readCatalog();
+    const cat = await readCatalog({ fresh: true });
     let key = clean(b.collection, 40), colTitle = null;
     const known = allCollections(cat);
     if (b.newCollection) {
@@ -133,7 +133,7 @@ export async function POST(request) {
   }
 
   if (action === "photo-update") {
-    const cat = await readCatalog();
+    const cat = await readCatalog({ fresh: true });
     const p = cat.photos.find((x) => x.id === b.id);
     if (!p) return json({ error: "Photo not found" }, 404);
     if (typeof b.hidden === "boolean") p.hidden = b.hidden;
@@ -147,7 +147,7 @@ export async function POST(request) {
     const s = seedPhotos().find((p) => p.id === b.id);
     if (!s) return json({ error: "Photo not found" }, 404);
     if (!dims(b)) return json({ error: "The upload did not finish." }, 400);
-    const cat = await readCatalog();
+    const cat = await readCatalog({ fresh: true });
     cat.printFiles[s.id] = { url: b.url, w: b.w, h: b.h, name: clean(b.name, 120), at: new Date().toISOString() };
     await writeCatalog(cat);
     return json({ ok: true });
@@ -156,7 +156,7 @@ export async function POST(request) {
   if (action === "printfiles") {
     // Save several print files at once: [{id, url, w, h, name}]
     if (!Array.isArray(b.files) || !b.files.length) return json({ error: "No files" }, 400);
-    const cat = await readCatalog();
+    const cat = await readCatalog({ fresh: true });
     let saved = 0;
     for (const f of b.files.slice(0, 300)) {
       const s = seedPhotos().find((p) => p.id === f.id);

@@ -1,6 +1,6 @@
-// The catalog of photos added from the studio page, stored as JSON in Vercel Blob.
-// Each save writes a new file (catalog/catalog-<time>-<random>.json); the newest one wins.
-import { put, list, del } from "@vercel/blob";
+// The catalog of photos added from the studio page, stored as one JSON file in Vercel Blob.
+// Reads go by name (no listing), so visitors never use up Blob "advanced operations".
+import { put, get } from "@vercel/blob";
 import seed from "./seed.js";
 
 const EMPTY = { photos: [], printFiles: {}, updatedAt: null };
@@ -9,32 +9,37 @@ export function blobReady() {
   return !!process.env.BLOB_READ_WRITE_TOKEN;
 }
 
-export async function readCatalog() {
+const CATALOG = "catalog/current.json";
+
+async function readText(pathname, fresh) {
+  const r = await get(pathname, { access: "public", useCache: !fresh });
+  if (!r || !r.stream) return null;
+  return new Response(r.stream).text();
+}
+
+// fresh=true reads straight from storage (use before changing the catalog);
+// otherwise the CDN copy (up to a minute old) is fine.
+export async function readCatalog({ fresh = false } = {}) {
   if (!blobReady()) return { ...EMPTY };
-  const { blobs } = await list({ prefix: "catalog/", limit: 1000 });
-  if (!blobs.length) return { ...EMPTY };
-  blobs.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
-  const res = await fetch(blobs[0].url, { cache: "no-store" });
-  if (!res.ok) throw new Error("Could not read the photo catalog");
-  const cat = await res.json();
+  const text = await readText(CATALOG, fresh);
+  if (!text) return { ...EMPTY };
+  const cat = JSON.parse(text);
   return { photos: cat.photos || [], printFiles: cat.printFiles || {}, updatedAt: cat.updatedAt || null };
 }
 
 export async function writeCatalog(cat) {
   cat.updatedAt = new Date().toISOString();
-  await put(`catalog/catalog-${Date.now()}.json`, JSON.stringify(cat), {
+  await put(CATALOG, JSON.stringify(cat), {
     access: "public",
-    addRandomSuffix: true,
+    addRandomSuffix: false,
+    allowOverwrite: true,
     contentType: "application/json",
-    cacheControlMaxAge: 31536000,
+    cacheControlMaxAge: 60,
   });
-  // Keep the newest 10 versions as history; remove older ones.
-  const { blobs } = await list({ prefix: "catalog/", limit: 1000 });
-  blobs.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
-  const old = blobs.slice(10).map((b) => b.url);
-  if (old.length) await del(old);
   return cat;
 }
+
+export { readText };
 
 export function seedPhotos() {
   return seed.photos;

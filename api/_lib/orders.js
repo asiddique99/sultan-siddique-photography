@@ -1,43 +1,46 @@
 // Turn a paid Stripe Checkout session into a Prodigi print order (safe to call more than once).
-import { put, list, del } from "@vercel/blob";
+import crypto from "node:crypto";
+import { put, list } from "@vercel/blob";
 import { stripe } from "./stripe.js";
 import { prodigi } from "./prodigi.js";
-import { readCatalog, findPrintable } from "./catalog.js";
+import { readCatalog, findPrintable, readText } from "./catalog.js";
 import { PRODUCTS, SIZES, priceFor } from "./shop.js";
 
-async function findRecordBlobs(sessionId) {
-  const { blobs } = await list({ prefix: `orders/${sessionId}`, limit: 100 });
-  return blobs.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
+// Each order record lives at a name only the server can work out (it includes a keyed hash),
+// so it can be read without listing and the buyer's address is not at a guessable URL.
+function recordPath(sessionId) {
+  const key = process.env.ADMIN_SESSION_SECRET || process.env.BLOB_READ_WRITE_TOKEN || "orders";
+  const h = crypto.createHmac("sha256", key).update(sessionId).digest("hex").slice(0, 20);
+  return `orders/${sessionId}-${h}.json`;
 }
 
 export async function readRecord(sessionId) {
-  const blobs = await findRecordBlobs(sessionId);
-  if (!blobs.length) return null;
-  const r = await fetch(blobs[0].url, { cache: "no-store" });
-  return r.ok ? r.json() : null;
+  const text = await readText(recordPath(sessionId), true);
+  return text ? JSON.parse(text) : null;
 }
 
 async function saveRecord(rec) {
   rec.updatedAt = new Date().toISOString();
-  const old = await findRecordBlobs(rec.sessionId);
-  await put(`orders/${rec.sessionId}.json`, JSON.stringify(rec), {
+  await put(recordPath(rec.sessionId), JSON.stringify(rec), {
     access: "public",
-    addRandomSuffix: true, // unguessable URL: records hold the buyer's address
+    addRandomSuffix: false,
+    allowOverwrite: true,
     contentType: "application/json",
     cacheControlMaxAge: 60,
   });
-  if (old.length) await del(old.map((b) => b.url));
   return rec;
 }
 
+// Used only by the studio's Orders tab (listing counts as a Blob advanced operation).
 export async function listRecords(limit = 100) {
   const { blobs } = await list({ prefix: "orders/", limit: 1000 });
   blobs.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
   const out = [];
   for (const b of blobs.slice(0, limit)) {
-    const r = await fetch(b.url, { cache: "no-store" });
-    if (r.ok) out.push(await r.json());
+    const text = await readText(b.pathname, true);
+    if (text) out.push(JSON.parse(text));
   }
+  out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   return out;
 }
 
